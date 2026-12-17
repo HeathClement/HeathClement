@@ -62,3 +62,26 @@ def test_api_smoke(tmp_path):
     assert o["chain"] and o["term"]
     assert c.put("/api/portfolio", json={"portfolio": {"cash": 1000, "positions": [{"symbol": "MSTR", "qty": 10, "cost": 200}]}}).status_code == 200
     assert yaml.safe_load(pf.read_text())["positions"][0]["qty"] == 10
+
+
+def test_unknown_ticker_is_flagged_not_fatal():
+    cfg, p, snap = _snap()
+    pf = {"cash": 1000, "positions": [{"symbol": "MSTR", "qty": 10}, {"symbol": "NOPE", "qty": 5}]}
+    rep = value_portfolio(pf, snap, cfg, p, today=TODAY)
+    assert [h.symbol for h in rep.holdings] == ["MSTR"]
+    assert any("NOPE" in a for a in rep.alerts)
+    assert rep.nav == 1000 + 10 * snap.quotes["MSTR"]["price"]
+    assert rep.holdings[0].pnl != rep.holdings[0].pnl  # no cost basis -> no P&L, not an error
+
+
+def test_mark_endpoint(tmp_path):
+    c = TestClient(create_app(demo=True, portfolio_path=str(tmp_path / "pf.yaml")))
+    m = c.get("/api/mark", params={"sym": "strc"}).json()
+    assert m["symbol"] == "STRC" and m["price"] > 0
+    assert c.get("/api/mark", params={"sym": "NOPE"}).status_code == 404
+    o = c.get("/api/mark", params={"sym": "MSTR", "type": "call"}).json()
+    exp = o["expiries"][3]
+    o = c.get("/api/mark", params={"sym": "MSTR", "type": "call", "expiry": exp}).json()
+    k = o["strikes"][len(o["strikes"]) // 2]
+    o = c.get("/api/mark", params={"sym": "MSTR", "type": "call", "expiry": exp, "strike": k}).json()
+    assert o["option"]["mid"] > 0

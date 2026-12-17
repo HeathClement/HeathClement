@@ -281,3 +281,20 @@ td.strike { text-align: center; font-weight: 650; background: var(--surface-2); 
 .sig { display: grid; grid-template-columns: 34px 1fr; gap: 8px; }
 .sig .sc { font-weight: 650; text-align: right; font-variant-numeric: tabular-nums; }
 .sig .d { color: var(--text-2); font-size: 12.5px; margin-top: 2px; }
+
+/* ---------- holdings editor ---------- */
+.quickadd {
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 12px; margin-bottom: 14px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px;
+}
+.quickadd b { margin-right: 4px; }
+.edit-table td { vertical-align: top; }
+.edit-table select:disabled, .edit-table input:disabled { opacity: .35; }
+.editor-totals {
+  display: flex; gap: 28px; flex-wrap: wrap; align-items: flex-end; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--grid);
+}
+.editor-totals > div { display: flex; flex-direction: column; gap: 2px; font-variant-numeric: tabular-nums; }
+.editor-totals > div b { font-size: 18px; font-weight: 650; }
+.editor-totals label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
+details > summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+.nm.trunc { display: inline-block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }

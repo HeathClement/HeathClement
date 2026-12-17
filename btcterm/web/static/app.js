@@ -385,15 +385,18 @@
     root.append(h("div", { class: "toolbar" }, h("button", { class: "primary small", type: "button", onclick: () => openEditor(root) }, "Edit holdings")));
     const tt = P.totals;
     root.append(h("div", { class: "tiles" },
-      tile("Net asset value", usd(P.nav), h("span", null, h("span", { class: cls(tt.pnl) }, usd(tt.pnl)), h("span", { class: "muted" }, " unrealized"))),
+      tile("Net asset value", usd(P.nav), h("span", null, h("span", { class: cls(tt.day_pnl) }, (tt.day_pnl > 0 ? "+" : "") + usd(tt.day_pnl)), h("span", { class: "muted" }, " today"))),
+      tile("Unrealized P&L", h("span", { class: cls(tt.pnl) }, usd(tt.pnl)), h("span", { class: "muted" }, tt.cost ? `${spct(tt.pnl / tt.cost)} on ${usd(tt.cost)} cost` : "Add cost basis to see P&L")),
       tile("BTC exposure", ok(P.btc_equiv_coins) ? P.btc_equiv_coins.toFixed(3) + " ₿" : "—", h("span", { class: "muted" }, `${num(P.btc_equiv_usd / P.nav)}× NAV beta-adjusted`)),
       tile("Dividend income", usd(P.annual_income) + "/yr", h("span", { class: "muted" }, pct(P.annual_income / P.nav) + " of NAV")),
       tile("Cash", usd(P.cash), h("span", { class: "muted" }, pct(P.cash / P.nav, 0) + " of NAV")),
       tile("Theta", usd(tt.theta_usd) + "/day", h("span", { class: "muted" }, `Vega ${usd(tt.vega_usd)} per vol pt`))));
 
+    const bucketName = b => b === "income" ? "Preferreds" : b === "cash" ? "Cash" : b;
+    P.weights.forEach(w => { w.bucket = bucketName(w.bucket); });
     const W = P.weights.filter(w => w.exposure > 0);
     const palette = [1, 2, 3, 4, 5, 6, 7].map(i => `var(--series-${i})`);
-    const colorOf = b => b === "cash" ? "var(--axis)" : palette[W.filter(w => w.bucket !== "cash").findIndex(w => w.bucket === b) % palette.length];
+    const colorOf = b => b === "Cash" ? "var(--axis)" : palette[W.filter(w => w.bucket !== "Cash").findIndex(w => w.bucket === b) % palette.length];
     const total = W.reduce((a, w) => a + w.exposure, 0) || 1;
     const alloc = card("Allocation", "Options counted at delta",
       h("div", { class: "segbar", role: "img", "aria-label": "Allocation" }, W.map(w => {
@@ -418,9 +421,10 @@
       table([{ label: "BTC move", l: true, f: r => spct(r.btc_move, 0) }, { label: "P&L", f: r => usd(r.pnl) }, { label: "% of NAV", f: r => signed(r.pnl_pct) }], sc)));
 
     const holdings = card("Holdings", null, table([
-      { label: "Position", l: true, f: r => h("span", { class: "sym" }, r.label) },
+      { label: "Position", l: true, f: r => h("span", null, h("span", { class: "sym" }, r.label), r.kind !== "option" && r.name && r.name !== r.label ? h("span", { class: "nm trunc", title: r.name }, r.name.replace(" [demo]", "")) : null) },
       { label: "Qty", f: r => num(r.qty, Math.abs(r.qty) < 10 ? 4 : 0) }, { label: "Cost", f: r => px(r.cost) }, { label: "Mark", f: r => px(r.price) },
-      { label: "Value", f: r => usd(r.value) }, { label: "P&L", f: r => h("span", { class: cls(r.pnl) }, usd(r.pnl)) },
+      { label: "Value", f: r => usd(r.value) }, { label: "Today", f: r => h("span", { class: cls(r.day_pnl) }, usd(r.day_pnl)) },
+      { label: "P&L", f: r => h("span", { class: cls(r.pnl) }, usd(r.pnl)) },
       { label: "P&L %", f: r => signed(r.pnl_pct) }, { label: "Delta $", f: r => usd(r.delta_usd) }, { label: "β", f: r => num(r.btc_beta) },
       { label: "BTC-equiv $", f: r => usd(r.btc_equiv_usd) }, { label: "Income/yr", f: r => r.annual_income ? usd(r.annual_income) : "" },
       { label: "Theta/day", f: r => r.theta_usd ? usd(r.theta_usd) : "" },
@@ -433,57 +437,226 @@
     return root;
   }
 
+  // ---------- holdings editor (live market prices) ----------
+  const markCache = new Map();
+  async function getMark(sym, type, expiry, strike) {
+    const key = [sym, type || "", expiry || "", strike || ""].join("|");
+    if (!markCache.has(key)) {
+      const qs = new URLSearchParams({ sym });
+      if (type) qs.set("type", type);
+      if (expiry) qs.set("expiry", expiry);
+      if (strike) qs.set("strike", strike);
+      markCache.set(key, api("/api/mark?" + qs).catch(e => { markCache.delete(key); throw e; }));
+    }
+    return markCache.get(key);
+  }
+
   async function openEditor(root) {
     let D;
     try { D = await api("/api/portfolio"); } catch (e) { alert(e.message); return; }
     const pf = D.portfolio;
-    const syms = Object.keys(S.instruments);
+    const known = Object.keys(S.instruments);
+    const rows = [];       // {tr, el:{...}, mark, mult}
     const rowsEl = h("tbody");
-    const addRow = (p = {}) => {
+    const totals = { value: h("b", null, "—"), nav: h("b", null, "—"), pnl: h("b", null, "—"), cost: h("b", null, "—") };
+    const cash = h("input", { type: "number", step: "any", value: pf.cash ?? 0, "aria-label": "Cash", oninput: recalc });
+    const datalist = h("datalist", { id: "sym-list" }, known.map(s => h("option", { value: s }, S.instruments[s].name)));
+
+    function recalc() {
+      let value = 0, pnl = 0, cost = 0, anyCost = false;
+      for (const r of rows) {
+        const qty = parseFloat(r.el.qty.value), c = parseFloat(r.el.cost.value);
+        const isOpt = !!r.el.type.value;
+        const px_ = isOpt ? r.optMid : r.mark?.price;
+        const mult = isOpt ? (r.mult || 100) : 1;
+        if (ok(px_) && ok(qty)) {
+          const v = px_ * qty * mult;
+          value += v;
+          r.out.value.textContent = usd(v);
+          if (ok(c)) {
+            const p = (px_ - c) * qty * mult; pnl += p; cost += c * qty * mult; anyCost = true;
+            r.out.pnl.replaceChildren(h("span", { class: cls(p) }, usd(p)), h("span", { class: "muted small" }, " " + spct(c ? (px_ / c - 1) * Math.sign(qty) : null)));
+          } else r.out.pnl.replaceChildren(h("span", { class: "muted small" }, "add cost"));
+        } else { r.out.value.textContent = "—"; r.out.pnl.textContent = ""; }
+      }
+      const cv = parseFloat(cash.value) || 0;
+      totals.value.textContent = usd(value);
+      totals.nav.textContent = usd(value + cv);
+      totals.pnl.replaceChildren(anyCost ? h("span", { class: cls(pnl) }, usd(pnl)) : document.createTextNode("—"));
+      totals.cost.textContent = anyCost ? usd(cost) : "—";
+    }
+
+    async function refreshMark(r) {
+      const sym = r.el.sym.value.trim().toUpperCase();
+      const type = r.el.type.value;
+      r.el.strike.disabled = r.el.expiry.disabled = !type;
+      r.out.price.replaceChildren(h("span", { class: "muted small" }, sym ? "…" : ""));
+      r.out.name.textContent = "";
+      r.mark = null; r.optMid = null;
+      if (!sym) { recalc(); return; }
+      const token = (r.token = (r.token || 0) + 1);
+      try {
+        const m = await getMark(sym, type, r.el.expiry.value || null, type && r.el.strike.value ? r.el.strike.value : null);
+        if (token !== r.token) return;  // a newer edit superseded this lookup
+        r.mark = m; r.mult = m.multiplier || 100;
+        r.out.name.textContent = m.name || "";
+        if (type) {
+          // expiry dropdown from the live chain
+          const cur = r.el.expiry.value;
+          r.el.expiry.replaceChildren(h("option", { value: "" }, m.expiries?.length ? "Choose expiry" : "No options listed"),
+            ...(m.expiries || []).map(e => h("option", { value: e, selected: e === cur }, e)));
+          r.el.strikeList.replaceChildren(...(m.strikes || []).map(k => h("option", { value: k })));
+          if (m.option) {
+            r.optMid = ok(m.option.mid) && m.option.mid > 0 ? m.option.mid : m.option.last;
+            r.out.price.replaceChildren(h("b", null, px(r.optMid)),
+              h("div", { class: "muted small" }, `${px(m.option.bid)} × ${px(m.option.ask)} · IV ${pct(m.option.iv, 0)} · Δ ${num(m.option.delta)}`));
+          } else {
+            r.out.price.replaceChildren(h("span", { class: "muted small" }, r.el.expiry.value ? (r.el.strike.value ? "Strike not listed" : "Pick a strike")
+              : `Underlying $${px(m.price)}`));
+          }
+        } else {
+          r.out.price.replaceChildren(h("b", null, "$" + px(m.price)), " ", signed(m.change_pct, 2));
+          r.el.cost.placeholder = px(m.price) + " (market)";
+        }
+      } catch (e) {
+        if (token !== r.token) return;
+        r.out.price.replaceChildren(h("span", { class: "neg small" }, "No price: check ticker"));
+      }
+      recalc();
+    }
+
+    function addRow(p = {}) {
+      const el = {
+        sym: h("input", { type: "text", list: "sym-list", value: p.symbol || "", placeholder: "MSTR", "aria-label": "Symbol", style: "width:90px;text-transform:uppercase" }),
+        type: h("select", { "aria-label": "Type", style: "width:88px" }, [["", "Shares"], ["call", "Call"], ["put", "Put"]].map(([v, l]) => h("option", { value: v, selected: (p.type || "") === v }, l))),
+        qty: h("input", { type: "number", step: "any", value: p.qty ?? "", placeholder: "Shares", "aria-label": "Quantity", style: "width:92px" }),
+        cost: h("input", { type: "number", step: "any", value: p.cost ?? "", placeholder: "Cost / share", "aria-label": "Cost per share", style: "width:100px" }),
+        expiry: h("select", { "aria-label": "Expiry", disabled: !p.type, style: "width:128px" }, h("option", { value: p.expiry || "" }, p.expiry || "—")),
+        strike: h("input", { type: "number", step: "any", value: p.strike ?? "", placeholder: "Strike", "aria-label": "Strike", disabled: !p.type, style: "width:84px" }),
+        strikeList: h("datalist"),
+      };
+      el.strikeList.id = "strikes-" + Math.random().toString(36).slice(2);
+      el.strike.setAttribute("list", el.strikeList.id);
+      const out = { price: h("div"), value: h("span"), pnl: h("span"), name: h("div", { class: "muted small", style: "max-width:150px;overflow:hidden;text-overflow:ellipsis" }) };
+      const r = { el, out };
+      let deb;
+      const later = () => { clearTimeout(deb); deb = setTimeout(() => refreshMark(r), 350); };
+      el.sym.addEventListener("input", later);
+      el.type.addEventListener("change", () => {
+        el.qty.placeholder = el.type.value ? "Contracts (−2 = short)" : "Shares";
+        el.cost.placeholder = el.type.value ? "Premium / share" : "Cost / share";
+        refreshMark(r);
+      });
+      el.expiry.addEventListener("change", () => refreshMark(r));
+      el.strike.addEventListener("change", () => refreshMark(r));
+      el.qty.addEventListener("input", recalc);
+      el.cost.addEventListener("input", recalc);
       const tr = h("tr", null,
-        h("td", null, h("select", { "data-f": "symbol" }, syms.map(s => h("option", { value: s, selected: s === p.symbol }, s)))),
-        h("td", null, h("select", { "data-f": "type" }, [["", "Shares / coins"], ["call", "Call option"], ["put", "Put option"]].map(([v, l]) => h("option", { value: v, selected: (p.type || "") === v }, l)))),
-        h("td", null, h("input", { type: "number", step: "any", "data-f": "qty", value: p.qty ?? "", placeholder: "−2 = short 2" })),
-        h("td", null, h("input", { type: "number", step: "any", "data-f": "cost", value: p.cost ?? "", placeholder: "per share" })),
-        h("td", null, h("input", { type: "number", step: "any", "data-f": "strike", value: p.strike ?? "" })),
-        h("td", null, h("input", { type: "date", "data-f": "expiry", value: p.expiry ?? "" })),
-        h("td", null, h("button", { class: "ghost small", type: "button", "aria-label": "Remove row", onclick: () => tr.remove() }, "✕")));
+        h("td", null, el.sym, out.name), h("td", null, el.type), h("td", null, el.qty), h("td", null, el.cost),
+        h("td", null, el.expiry), h("td", null, el.strike, el.strikeList),
+        h("td", { class: "num", style: "text-align:right" }, out.price), h("td", { class: "num", style: "text-align:right" }, out.value),
+        h("td", { class: "num", style: "text-align:right" }, out.pnl),
+        h("td", null, h("button", { class: "ghost small", type: "button", "aria-label": "Remove position",
+          onclick: () => { tr.remove(); rows.splice(rows.indexOf(r), 1); recalc(); } }, "✕")));
+      r.tr = tr;
+      rows.push(r);
       rowsEl.appendChild(tr);
+      if (p.symbol) refreshMark(r); else el.sym.focus();
+      return r;
+    }
+
+    // quick add: ticker + shares, priced as you type
+    const qa = { sym: h("input", { type: "text", list: "sym-list", placeholder: "Ticker, e.g. MSTR", "aria-label": "Ticker", style: "width:150px;text-transform:uppercase" }),
+      qty: h("input", { type: "number", step: "any", placeholder: "Shares", "aria-label": "Shares", style: "width:110px" }),
+      cost: h("input", { type: "number", step: "any", placeholder: "Cost / share (optional)", "aria-label": "Cost per share", style: "width:180px" }),
+      preview: h("span", { class: "muted small" }) };
+    let qd;
+    qa.sym.addEventListener("input", () => {
+      clearTimeout(qd);
+      const sym = qa.sym.value.trim().toUpperCase();
+      qa.preview.textContent = sym ? "…" : "";
+      qd = setTimeout(async () => {
+        if (!sym) return;
+        try {
+          const m = await getMark(sym);
+          if (qa.sym.value.trim().toUpperCase() !== sym) return;
+          qa.preview.replaceChildren(h("b", null, `${sym} $${px(m.price)}`), " ", signed(m.change_pct, 2), h("span", { class: "muted" }, " · " + (m.name || "")));
+        } catch (e) { qa.preview.replaceChildren(h("span", { class: "neg" }, `No market price for ${sym}`)); }
+      }, 350);
+    });
+    const quickAdd = () => {
+      const sym = qa.sym.value.trim().toUpperCase();
+      if (!sym || !qa.qty.value) { (sym ? qa.qty : qa.sym).focus(); return; }
+      const existing = rows.find(r => r.el.sym.value.trim().toUpperCase() === sym && !r.el.type.value);
+      if (existing) {
+        // merge into the existing line, averaging the cost basis when both are known
+        const q0 = parseFloat(existing.el.qty.value) || 0, q1 = parseFloat(qa.qty.value);
+        const c0 = parseFloat(existing.el.cost.value), c1 = parseFloat(qa.cost.value);
+        existing.el.qty.value = q0 + q1;
+        if (ok(c0) && ok(c1)) existing.el.cost.value = +((c0 * q0 + c1 * q1) / (q0 + q1)).toFixed(4);
+        recalc();
+      } else addRow({ symbol: sym, qty: qa.qty.value, cost: qa.cost.value || undefined });
+      qa.sym.value = qa.qty.value = qa.cost.value = ""; qa.preview.textContent = ""; qa.sym.focus();
     };
-    (pf.positions || []).forEach(addRow);
-    const cash = h("input", { type: "number", step: "any", value: pf.cash ?? 0 });
+    [qa.sym, qa.qty, qa.cost].forEach(i => i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); quickAdd(); } }));
+
     const tg = pf.targets || {}, lim = pf.limits || {};
     const tIn = k => h("input", { type: "number", step: "any", value: tg[k] != null ? +(tg[k] * 100).toFixed(1) : "", "data-t": k, placeholder: "%" });
     const lIn = (k, scale = 1) => h("input", { type: "number", step: "any", value: lim[k] != null ? +(lim[k] * scale).toFixed(2) : "", "data-l": k, "data-s": scale });
     const msg = h("span", { class: "muted small" });
+
     const save = async () => {
-      const positions = [...rowsEl.children].map(tr => {
-        const o = {}; tr.querySelectorAll("[data-f]").forEach(i => { if (i.value !== "") o[i.dataset.f] = i.value; }); return o;
-      }).filter(o => o.qty);
+      const positions = rows.map(r => ({
+        symbol: r.el.sym.value.trim().toUpperCase(), type: r.el.type.value || undefined, qty: r.el.qty.value,
+        cost: r.el.cost.value || undefined, strike: r.el.type.value ? r.el.strike.value : undefined, expiry: r.el.type.value ? r.el.expiry.value : undefined,
+      })).filter(p => p.symbol && p.qty);
+      const missing = positions.find(p => p.type && (!p.strike || !p.expiry));
+      if (missing) { msg.textContent = `${missing.symbol} ${missing.type}: pick an expiry and strike.`; msg.className = "neg small"; return; }
       const targets = {}, limits = {};
       editor.querySelectorAll("[data-t]").forEach(i => { if (i.value !== "") targets[i.dataset.t] = +i.value / 100; });
       editor.querySelectorAll("[data-l]").forEach(i => { if (i.value !== "") limits[i.dataset.l] = +i.value / +i.dataset.s; });
       try {
         await api("/api/portfolio", { method: "PUT", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ portfolio: { cash: +cash.value || 0, positions, targets, limits } }) });
-        msg.textContent = "Saved. Recalculating…";
+        msg.className = "muted small"; msg.textContent = "Saved. Recalculating…";
         await load(false);
+        location.hash = "#/portfolio"; route();
       } catch (e) { msg.textContent = "Error: " + e.message; msg.className = "neg small"; }
     };
-    const editor = card(D.exists ? "Edit holdings" : "Add holdings", D.example ? "Pre-filled with an example; replace with yours" : D.path,
-      h("div", { class: "form-grid", style: "margin-bottom:14px" }, h("label", null, "Cash ($)", cash)),
+
+    const editor = card(D.exists ? "Edit holdings" : "Add your holdings",
+      D.example ? "Pre-filled with an example: replace it with yours" : "Prices update live as you type",
+      datalist,
+      h("div", { class: "quickadd" }, h("b", null, "Quick add"), qa.sym, qa.qty, qa.cost,
+        h("button", { class: "primary small", type: "button", onclick: quickAdd }, "+ Add"), qa.preview),
       h("div", { class: "tbl-wrap" }, h("table", { class: "edit-table" },
-        h("thead", null, h("tr", null, ["Symbol", "Type", "Quantity", "Cost basis", "Strike", "Expiry", ""].map(t => h("th", { class: "l" }, t)))), rowsEl)),
-      h("div", { class: "row-actions" }, h("button", { class: "ghost small", type: "button", onclick: () => addRow() }, "+ Add position")),
-      h("h2", { style: "margin:18px 0 8px" }, "Targets & limits"),
-      h("p", { class: "muted small", style: "margin:0 0 8px" }, "Optional. Targets are % of portfolio; 'Income' covers all preferreds. These drive rebalance and sizing suggestions."),
-      h("div", { class: "form-grid" },
-        h("label", null, "MSTR target %", tIn("MSTR")), h("label", null, "BTC target %", tIn("BTC")), h("label", null, "ASST target %", tIn("ASST")),
-        h("label", null, "Income target %", tIn("income")), h("label", null, "Max single name %", lIn("max_single_name", 100)),
-        h("label", null, "Max BTC-beta exposure (× NAV)", lIn("max_btc_beta_exposure")), h("label", null, "Min cash reserve %", lIn("min_cash_pct", 100))),
+        h("thead", null, h("tr", null, ["Ticker", "Type", "Quantity", "Cost basis", "Expiry", "Strike"].map(t => h("th", { class: "l" }, t)),
+          h("th", null, "Market price"), h("th", null, "Market value"), h("th", null, "P&L"), h("th", null, ""))), rowsEl)),
+      h("div", { class: "row-actions" },
+        h("button", { class: "ghost small", type: "button", onclick: () => addRow() }, "+ Add a line"),
+        h("button", { class: "ghost small", type: "button", onclick: () => { const r = addRow(); r.el.type.value = "call"; r.el.type.dispatchEvent(new Event("change")); } }, "+ Add an option"),
+        h("button", { class: "ghost small", type: "button", onclick: () => { rows.slice().forEach(r => r.tr.remove()); rows.length = 0; recalc(); } }, "Clear all")),
+      h("div", { class: "editor-totals" },
+        h("label", null, "Cash ($)", cash),
+        h("div", null, h("span", { class: "muted" }, "Positions"), totals.value),
+        h("div", null, h("span", { class: "muted" }, "Total value"), totals.nav),
+        h("div", null, h("span", { class: "muted" }, "Cost basis"), totals.cost),
+        h("div", null, h("span", { class: "muted" }, "Unrealized P&L"), totals.pnl)),
+      h("details", { style: "margin-top:16px" }, h("summary", null, "Targets & risk limits (optional)"),
+        h("p", { class: "muted small", style: "margin:8px 0" }, "Targets are % of your portfolio; 'Income' covers all preferreds. They drive the rebalance and sizing suggestions."),
+        h("div", { class: "form-grid" },
+          h("label", null, "MSTR target %", tIn("MSTR")), h("label", null, "BTC target %", tIn("BTC")), h("label", null, "ASST target %", tIn("ASST")),
+          h("label", null, "Income target %", tIn("income")), h("label", null, "Max single name %", lIn("max_single_name", 100)),
+          h("label", null, "Max BTC-beta exposure (× NAV)", lIn("max_btc_beta_exposure")), h("label", null, "Min cash reserve %", lIn("min_cash_pct", 100)))),
       h("div", { class: "row-actions" }, h("button", { class: "primary", type: "button", onclick: save }, "Save portfolio"),
         h("button", { class: "ghost", type: "button", onclick: () => route() }, "Cancel"), msg));
-    root.replaceChildren(h("h1", null, "Portfolio"), h("p", { class: "sub" }, "Quantities: shares, BTC, or contracts for options (negative = short)."), editor);
+
+    (pf.positions || []).forEach(p => addRow(p));
+    recalc();
+    root.replaceChildren(h("h1", null, "Portfolio"),
+      h("p", { class: "sub" }, "Enter a ticker and how many shares you own; the market price is attached automatically. Cost basis is optional and adds P&L. Any ticker your data feed knows works."),
+      editor);
+    qa.sym.focus();
   }
 
   // ---------- settings ----------

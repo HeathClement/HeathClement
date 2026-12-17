@@ -209,6 +209,39 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
             "unusual": unusual[un_cols].head(25) if not unusual.empty else [],
         }))
 
+    # ---- live mark for the holdings editor -------------------------------
+    @app.get("/api/mark")
+    def mark(sym: str, type: str | None = None, expiry: str | None = None, strike: float | None = None):
+        sym = sym.upper().strip()
+        try:
+            q = st.p.quote(sym)
+        except Exception as e:
+            raise HTTPException(404, f"No market price for {sym} ({e})")
+        price = q.get("price")
+        if price is None or not math.isfinite(price):
+            raise HTTPException(404, f"No market price for {sym}. Check the ticker.")
+        inst = st.cfg.instruments.get(sym, {})
+        out = {"symbol": sym, "name": q.get("name", sym), "price": price, "prev_close": q.get("prev_close"),
+               "change_pct": q.get("change_pct"), "kind": inst.get("kind", "equity"), "known": sym in st.cfg.instruments}
+        if type in ("call", "put"):
+            try:
+                exps = st.p.expirations(sym)
+            except Exception:
+                exps = []
+            out["expiries"] = exps
+            out["multiplier"] = O.multiplier(sym, st.p)
+            if expiry and expiry in exps:
+                spot = st.p.option_spot(sym)
+                ch = O.enrich_chain(st.p.chain(sym, expiry), spot, expiry, st.cfg.risk_free)
+                side = ch[ch["type"] == type]
+                out["strikes"] = sorted(side["strike"].unique().tolist())
+                if strike is not None:
+                    row = side[np.isclose(side["strike"], strike)]
+                    if not row.empty:
+                        r = row.iloc[0]
+                        out["option"] = {k: r[k] for k in ("bid", "ask", "mid", "last", "iv", "delta", "open_interest")}
+        return JSONResponse(clean(out))
+
     # ---- portfolio file --------------------------------------------------
     @app.get("/api/portfolio")
     def get_portfolio():

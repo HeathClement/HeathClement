@@ -56,6 +56,8 @@ class Holding:
     annual_income: float
     opt: dict | None = None
     opt_par: float = 0.0
+    day_pnl: float = 0.0
+    name: str = ""
 
 
 @dataclass
@@ -83,6 +85,29 @@ def _beta(snap: Snapshot, sym: str) -> float:
     return t.beta_btc if t and t.beta_btc == t.beta_btc else 1.0
 
 
+def _ensure_quote(snap: Snapshot, sym: str, provider) -> dict:
+    """Quotes for tickers outside the watchlist (any symbol your feed knows) are
+    fetched on demand, along with a beta to BTC for the scenario analysis."""
+    q = snap.quotes.get(sym)
+    if q and "error" not in q:
+        return q
+    if provider is None:
+        return q or {}
+    try:
+        q = provider.quote(sym)
+    except Exception as e:
+        q = {"error": str(e)}
+    snap.quotes[sym] = q
+    if "error" not in q and sym not in snap.tech and "BTC" in snap.history:
+        try:
+            h = provider.history(sym)
+            if len(h) > 25:
+                snap.tech[sym] = A.tech_snapshot(sym, h, snap.history["BTC"])
+        except Exception:
+            pass
+    return q
+
+
 def value_portfolio(pf: dict, snap: Snapshot, cfg: Config, provider=None, today: dt.date | None = None) -> PortfolioReport:
     today = today or dt.date.today()
     r = cfg.risk_free
@@ -91,9 +116,15 @@ def value_portfolio(pf: dict, snap: Snapshot, cfg: Config, provider=None, today:
     for pos in pf.get("positions", []):
         sym = str(pos["symbol"]).upper()
         qty = float(pos["qty"])
-        cost = float(pos.get("cost", NAN))
-        q = snap.quotes.get(sym, {})
+        cost = A._num(pos.get("cost", NAN))
+        q = _ensure_quote(snap, sym, provider)
         spot = A._num(q.get("price"))
+        prev = A._num(q.get("prev_close"))
+        if spot != spot:
+            alerts.append(f"No market price for {sym}"
+                          + (f" ({q['error']})" if q.get("error") else "")
+                          + ". It's left out of the totals. Check the ticker.")
+            continue
         inst = cfg.instruments.get(sym, {})
         beta = _beta(snap, sym)
         if "type" in pos:  # option
@@ -127,13 +158,15 @@ def value_portfolio(pf: dict, snap: Snapshot, cfg: Config, provider=None, today:
             dsh = g["delta"] * qty * mult
             value = px * qty * mult
             label = f"{sym} {exp} {K:g}{typ[0].upper()}"
+            day = dsh * (spot - prev) if prev == prev else 0.0
             h = Holding(label, sym, "option", qty, cost, px, value,
                         (px - cost) * qty * mult if cost == cost else NAN,
                         (px / cost - 1) * np.sign(qty) if cost == cost and cost else NAN,
                         dsh, dsh * spot, beta, dsh * spot * beta,
                         g["gamma"] * qty * mult * spot * spot * 0.01 * 1.0,
                         g["theta"] * qty * mult, g["vega"] * qty * mult, 0.0,
-                        opt=dict(type=typ, strike=K, expiry=exp, T=T, iv=iv, mult=mult, spot=spot))
+                        opt=dict(type=typ, strike=K, expiry=exp, T=T, iv=iv, mult=mult, spot=spot),
+                        day_pnl=day, name=str(q.get("name", sym)))
             dte = (dt.date.fromisoformat(exp) - today).days
             itm = (spot > K) if typ == "call" else (spot < K)
             if qty < 0 and itm and dte <= 7:
@@ -152,7 +185,9 @@ def value_portfolio(pf: dict, snap: Snapshot, cfg: Config, provider=None, today:
                                 (spot - cost) * qty if cost == cost else NAN,
                                 spot / cost - 1 if cost == cost and cost else NAN,
                                 qty, value, beta, value * beta, 0.0, 0.0, 0.0, income,
-                                opt_par=A._num(inst.get("par", 0)) if kind == "preferred" else 0.0))
+                                opt_par=A._num(inst.get("par", 0)) if kind == "preferred" else 0.0,
+                                day_pnl=(spot - prev) * qty if prev == prev else 0.0,
+                                name=str(q.get("name", sym))))
 
     cash = float(pf.get("cash", 0.0))
     nav = cash + sum(h.value for h in holdings)
@@ -165,6 +200,8 @@ def value_portfolio(pf: dict, snap: Snapshot, cfg: Config, provider=None, today:
         theta_usd=sum(h.theta_usd for h in holdings),
         vega_usd=sum(h.vega_usd for h in holdings),
         pnl=float(np.nansum([h.pnl for h in holdings])),
+        day_pnl=float(np.nansum([h.day_pnl for h in holdings])),
+        cost=float(np.nansum([h.cost * h.qty * (h.opt["mult"] if h.opt else 1) for h in holdings if h.cost == h.cost])),
     )
 
     # exposure by bucket: options roll into their underlying on a delta basis
