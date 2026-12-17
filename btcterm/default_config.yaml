@@ -1,0 +1,131 @@
+# btcterm configuration.
+#
+# Copy this file to ./config.yaml (or ~/.btcterm/config.yaml) and edit it there;
+# values you set override these defaults key by key.
+#
+# Anything marked UPDATE changes often (weekly BTC purchases, monthly dividend
+# rate resets). The terminal warns when an `as_of` date is more than
+# `stale_after_days` old. Check the issuers' 8-K filings before trading on them.
+
+settings:
+  risk_free_rate: 0.040        # annual, used for Black-Scholes and yield spreads
+  stale_after_days: 14
+  history_period: "1y"         # look-back for realized vol, beta, z-scores
+  cache_ttl_seconds: 60
+  refresh_seconds: 300        # TUI auto-refresh; 0 disables
+  btc_options_source: deribit  # deribit | ibit  (ibit = BTC proxy via IBIT ETF options)
+
+instruments:
+  BTC:
+    kind: crypto
+    name: Bitcoin
+    yahoo: BTC-USD
+
+  MSTR:
+    kind: treasury_equity
+    name: Strategy Inc (common)
+    yahoo: MSTR
+    btc_holdings: 853500          # UPDATE weekly (8-K / strategy.com)
+    btc_cost_basis_usd: 64350000000
+    shares_outstanding: null      # null = take from Yahoo
+    debt_usd: null                # UPDATE: convertible notes outstanding, for EV-based mNAV
+    preferred_notional_usd: null  # UPDATE: sum of STRF/STRC/STRE/STRK/STRD notional
+    cash_usd: 3680000000          # USD reserve
+    as_of: "2026-12-15"
+
+  ASST:
+    kind: treasury_equity
+    name: Strive Inc (Class A)
+    yahoo: ASST
+    btc_holdings: 44210           # UPDATE weekly
+    shares_outstanding: null
+    debt_usd: null
+    preferred_notional_usd: null
+    cash_usd: null
+    as_of: "2026-12-07"
+
+  # Perpetual preferreds. `seniority`: 1 = most senior preferred of that issuer.
+  STRF:
+    kind: preferred
+    issuer: MSTR
+    name: Strategy 10.00% Series A Perpetual Strife Preferred
+    yahoo: STRF
+    par: 100
+    rate: 0.10
+    rate_type: fixed
+    cumulative: true
+    payments_per_year: 4
+    seniority: 1
+    as_of: "2026-12-15"
+
+  STRC:
+    kind: preferred
+    issuer: MSTR
+    name: Strategy Variable Rate Series A Perpetual Stretch Preferred
+    yahoo: STRC
+    par: 100
+    rate: 0.12                    # UPDATE monthly (board resets the rate)
+    rate_type: variable
+    cumulative: true
+    payments_per_year: 12
+    seniority: 2
+    as_of: "2026-12-17"
+
+  STRK:
+    kind: preferred
+    issuer: MSTR
+    name: Strategy 8.00% Series A Perpetual Strike Preferred
+    yahoo: STRK
+    par: 100
+    rate: 0.08
+    rate_type: fixed
+    cumulative: true
+    payments_per_year: 4
+    seniority: 3
+    conversion_ratio: 0.1         # MSTR shares per STRK ($1,000 conversion price)
+    as_of: "2026-12-15"
+
+  STRD:
+    kind: preferred
+    issuer: MSTR
+    name: Strategy 10.00% Series A Perpetual Stride Preferred
+    yahoo: STRD
+    par: 100
+    rate: 0.10
+    rate_type: fixed
+    cumulative: false
+    payments_per_year: 4
+    seniority: 4
+    as_of: "2026-12-15"
+
+  SATA:
+    kind: preferred
+    issuer: ASST
+    name: Strive Variable Rate Series A Perpetual Preferred
+    yahoo: SATA
+    par: 100
+    rate: 0.13                    # UPDATE (variable; paid each business day)
+    rate_type: variable
+    cumulative: true
+    payments_per_year: 250
+    seniority: 1
+    as_of: "2026-12-17"
+
+  SATS:
+    kind: preferred
+    issuer: ASST
+    name: Strive 15.00% Perpetual Preferred (SATS)
+    # Check this resolves to the Strive preferred and not another security on
+    # your data feed; the terminal warns when the feed's name doesn't match.
+    yahoo: SATS
+    name_must_contain: strive
+    par: 100
+    rate: 0.15                    # UPDATE: verify terms against the prospectus
+    rate_type: fixed
+    cumulative: true
+    payments_per_year: 250
+    seniority: 2
+    as_of: "2026-12-17"
+
+# Which underlyings the Options tab offers. BTC uses Deribit (or IBIT).
+options_underlyings: [MSTR, BTC, ASST, STRK, STRC, STRF, STRD, SATA, SATS]
