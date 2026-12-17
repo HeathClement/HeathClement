@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>btcterm: BTC Treasury Desk</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">₿</div>
+        <div>
+          <div class="brand-name">Treasury Desk</div>
+          <div class="brand-sub">MSTR · BTC · preferreds</div>
+        </div>
+      </div>
+      <nav id="nav">
+        <a href="#/overview" data-page="overview"><span class="ico">◧</span>Overview</a>
+        <a href="#/moves" data-page="moves"><span class="ico">➜</span>Suggested moves<span class="badge" id="moves-badge"></span></a>
+        <a href="#/markets" data-page="markets"><span class="ico">≋</span>Markets</a>
+        <a href="#/income" data-page="income"><span class="ico">$</span>Income (preferreds)</a>
+        <a href="#/options" data-page="options"><span class="ico">∿</span>Options</a>
+        <a href="#/portfolio" data-page="portfolio"><span class="ico">◔</span>Portfolio</a>
+        <a href="#/settings" data-page="settings"><span class="ico">⚙</span>Settings</a>
+      </nav>
+      <div class="sidebar-foot">
+        <button class="ghost small" id="theme-toggle" type="button">Light mode</button>
+        <p class="fine">Analytics only, not investment advice.</p>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="ticker" id="ticker"></div>
+        <div class="topbar-right">
+          <span class="pill" id="source-pill">—</span>
+          <span class="muted small" id="asof"></span>
+          <button class="primary small" id="refresh" type="button">↻ Refresh</button>
+        </div>
+      </header>
+      <div id="banner"></div>
+      <main id="page" class="page" aria-live="polite"></main>
+    </div>
+  </div>
+  <div id="tooltip" class="tooltip" role="status" hidden></div>
+  <script src="/static/charts.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

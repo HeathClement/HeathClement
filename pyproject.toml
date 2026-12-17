@@ -16,16 +16,19 @@ dependencies = [
   "rich>=13.0",
   "textual>=0.60",
   "yfinance>=0.2.50",
+  "fastapi>=0.110",
+  "uvicorn>=0.29",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7"]
+dev = ["pytest>=7", "httpx"]
 
 [project.scripts]
 btcterm = "btcterm.cli:main"
 
 [tool.setuptools]
-packages = ["btcterm"]
+packages = ["btcterm", "btcterm.web"]
 
 [tool.setuptools.package-data]
 btcterm = ["*.yaml"]
+"btcterm.web" = ["static/*"]

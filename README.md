@@ -1,27 +1,56 @@
-# btcterm: BTC treasury market terminal
+# btcterm: BTC Treasury Desk
 
-A terminal for analyzing **MSTR, BTC, STRC, STRD, STRK, STRF, ASST, SATA, SATS** and their options
-chains. It brings valuation, income, volatility and portfolio risk into one view, so you can spot
-opportunities and manage positioning.
+An app for analyzing **MSTR, BTC, STRC, STRD, STRK, STRF, ASST, SATA, SATS** and their options
+chains. It turns valuation, income, volatility and your own portfolio into **ranked suggested
+moves**, and "Keep cash" and "Do nothing" are always among them.
 
 ```
 pip install -e .          # Python 3.10+
-btcterm                   # interactive TUI (live data)
+btcterm                   # opens the app in your browser (live data)
 btcterm --demo            # same, with synthetic offline data
 ```
 
-## What it shows
+The app runs locally at http://127.0.0.1:8765 and is not exposed to your network. Stop it with Ctrl+C.
 
-| Tab / command | What you get |
+## Pages
+
+| Page | What you get |
 |---|---|
-| **Dashboard** (`btcterm dash`) | Quotes, 1W/1M/3M returns, realized vol, β and correlation to BTC, distance from 200-day average, RSI, drawdown, plus every panel below in summary |
-| **Treasury & Prefs** (`mnav`, `prefs`) | **mNAV** (market cap ÷ BTC NAV), EV-mNAV, sats per share, the BTC price at which mNAV = 1, unrealized BTC P&L and BTC coverage of debt + preferreds. For each preferred: current and compounded yield, spread over the risk-free rate, discount to par, 1-year total return if it reverts to par, and STRK's conversion value and premium |
-| **Options** (`chain`, `term`, `unusual`) | Straddle-style chain with IV and delta, ATM IV, 1σ expected move, 25Δ skew, put/call OI and volume, max pain, put and call walls, net dealer gamma (GEX) and the gamma-flip level, IV term structure, and unusual activity (volume ≫ OI) |
-| **Screener** (`screen`) | Covered calls and cash-secured puts ranked by annualized yield at the bid, with breakeven, cushion and probability of profit |
-| **Scanner** (`scan`) | Ranked opportunities (+2 to −2) with a written rationale: mNAV discount or premium, stock/BTC ratio z-score, IV vs realized vol, skew, variable-rate preferreds below par, seniority inversions, thin non-cumulative pickup, trend and RSI |
-| **Portfolio** (`portfolio --scenario`) | Holdings marked to market with P&L, $-delta, BTC-beta-adjusted exposure, aggregate Γ/Θ/vega, dividend income, allocation drift vs targets, assignment and decay alerts, positioning notes tied to the scanner, and a BTC ±50% scenario grid with options repriced and an optional vol shift |
+| **Overview** | Headline tiles (BTC, MSTR, mNAV, STRC yield, your NAV and BTC exposure), the top 3 moves, 1-year performance of MSTR/BTC/ASST, market regime and signals |
+| **Suggested moves** | Ranked actions with a 0–100 conviction score, suggested size, payoff, horizon, reasons, risks, and what would make it the wrong move. Filter by Accumulate, Income, Options, Rebalance, Hedge or Hold |
+| **Markets** | Watchlist with sparklines, returns, vol and β to BTC, MSTR/ASST treasury cards (mNAV, sats/share, BTC price at mNAV = 1), and options positioning |
+| **Income** | Preferred yields, spreads, discount to par, return-to-par, STRK conversion premium, a yield chart and income ideas |
+| **Options** | Volatility smile, term structure vs realized vol, chain with greeks, covered-call / cash-secured-put screener, unusual activity |
+| **Portfolio** | Add and edit holdings in the app. Shows allocation vs targets, P&L, greeks, dividend income, a BTC −50%…+50% scenario chart, alerts and positioning notes |
+| **Settings** | Update BTC holdings, dividend rates, debt/preferred amounts and feed tickers without touching YAML |
 
-Keys in the TUI: `1`–`6` switch tabs, `r` refreshes (auto-refresh every 5 minutes), `q` quits.
+Light and dark themes; the data refreshes every 5 minutes or when you press Refresh.
+
+### How the suggested moves work
+
+Each candidate move is scored from the same signals the scanner uses, and sized to your portfolio
+when you've entered one:
+
+* **Accumulate**: buy MSTR when it trades below its BTC NAV, or buy BTC directly when MSTR's
+  premium is rich. Penalized in a BTC downtrend or when you're over your BTC-beta limit.
+* **Options**: sell cash-secured puts or covered calls when implied vol is well above realized
+  (a specific contract is picked from the screener), or buy call spreads when vol is cheap.
+* **Income**: buy preferreds with the best risk-adjusted yield. This favors variable-rate
+  issues below par and penalizes non-cumulative ones, thin BTC coverage, and an income sleeve
+  that's already full.
+* **Rebalance / hedge**: trim positions over target, swap down-the-stack preferreds for
+  senior ones when the yield gap is thin, and suggest puts or collars when BTC exposure
+  exceeds your limit in a downtrend.
+* **Keep cash / Do nothing**: always scored. They rise when no other move is strong, BTC is in
+  a downtrend, volatility is high, inputs are stale, your cash is below its reserve, or your
+  allocation is already on target.
+
+Conviction is a heuristic for ranking, not a probability. Sizes are computed independently.
+
+### Command line
+
+The terminal views are still there: `btcterm tui`, `btcterm dash`, `btcterm scan`,
+`btcterm chain MSTR`, `btcterm screen MSTR`, `btcterm portfolio --scenario`. See `btcterm -h`.
 
 ## Data sources
 
@@ -37,7 +66,7 @@ analysis tool, not an execution feed.
 ## Configuration: keep this current
 
 Company-level facts can't be pulled reliably from a price feed, so they live in
-`btcterm/default_config.yaml`. Override them in `./config.yaml` (or `~/.btcterm/config.yaml`), and
+`btcterm/default_config.yaml`. Edit them on the **Settings** page, or override them in `./config.yaml` (or `~/.btcterm/config.yaml`), and
 only include the keys you're changing:
 
 ```yaml
@@ -68,7 +97,7 @@ for ASST, STRC at 12%, SATA at 13%, and SATS 15% fixed. Check them against the f
 ## Portfolio file
 
 ```
-btcterm init-portfolio    # writes an example portfolio.yaml
+btcterm init-portfolio    # or use Portfolio → Add holdings in the app
 btcterm portfolio --scenario --iv-shift 0.10 --days 7
 ```
 
@@ -80,7 +109,7 @@ positions:
   - {symbol: STRC, qty: 300, cost: 97.5}
   - {symbol: MSTR, type: call, strike: 250, expiry: "2027-01-15", qty: -2, cost: 9.5}
 targets: {MSTR: 0.30, BTC: 0.30, income: 0.30}   # "income" = all preferreds
-limits:  {max_single_name: 0.40, max_btc_beta_exposure: 1.25}
+limits:  {max_single_name: 0.40, max_btc_beta_exposure: 1.25, min_cash_pct: 0.05}
 ```
 
 `portfolio.yaml` is git-ignored.

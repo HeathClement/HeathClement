@@ -40,7 +40,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--demo", action="store_true", help="use synthetic offline data")
     ap.add_argument("--config", help="path to config.yaml")
     sub = ap.add_subparsers(dest="cmd")
-    sub.add_parser("tui", help="interactive terminal (default)")
+    a_app = sub.add_parser("app", help="open the app in your browser (default)")
+    a_app.add_argument("--port", type=int, default=8765)
+    a_app.add_argument("--portfolio", default="portfolio.yaml")
+    a_app.add_argument("--no-browser", action="store_true")
+    sub.add_parser("tui", help="keyboard-driven terminal UI")
     sub.add_parser("dash", help="one-shot dashboard")
     sub.add_parser("quotes", help="prices, returns, vol, beta")
     sub.add_parser("mnav", help="BTC treasury valuation (mNAV)")
@@ -75,7 +79,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("init-portfolio", help="write an example portfolio.yaml")
 
     a = ap.parse_args(argv)
-    cmd = a.cmd or "tui"
+    cmd = a.cmd or "app"
+    if cmd == "app":
+        from .web.server import run as run_app
+        run_app(a.config, a.demo, getattr(a, "portfolio", "portfolio.yaml"), port=getattr(a, "port", 8765),
+                open_browser=not getattr(a, "no_browser", False))
+        return 0
 
     if cmd == "init-portfolio":
         path = Path("portfolio.yaml")

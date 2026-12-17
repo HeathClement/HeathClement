@@ -36,6 +36,7 @@ class Snapshot:
     signals: list["Signal"] = field(default_factory=list)
     stale: list[tuple[str, str, int]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    history: dict[str, pd.Series] = field(default_factory=dict)
 
 
 @dataclass
@@ -124,6 +125,7 @@ def build_snapshot(p: Provider, cfg: Config, with_options: bool = True,
         vol=vol,
         stale=cfg.stale_items(today),
         errors=errors,
+        history=hist,
     )
     snap.signals = scan(snap, hist, cfg)
     return snap
