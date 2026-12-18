@@ -58,6 +58,7 @@ class Holding:
     opt_par: float = 0.0
     day_pnl: float = 0.0
     name: str = ""
+    source: str = "manual"   # manual | era (imported from a brokerage connected in Era)
 
 
 @dataclass
@@ -113,8 +114,12 @@ def value_portfolio(pf: dict, snap: Snapshot, cfg: Config, provider=None, today:
     r = cfg.risk_free
     holdings: list[Holding] = []
     alerts: list[str] = []
+    era_syms = {str(p["symbol"]).upper() for p in pf.get("positions", []) if p.get("source") == "era" and "type" not in p}
     for pos in pf.get("positions", []):
         sym = str(pos["symbol"]).upper()
+        if pos.get("source") != "era" and "type" not in pos and sym in era_syms:
+            alerts.append(f"{sym} is entered by hand and also comes from your brokerage via Era. "
+                          "Remove the manual line to avoid counting it twice.")
         qty = float(pos["qty"])
         cost = A._num(pos.get("cost", NAN))
         q = _ensure_quote(snap, sym, provider)
@@ -175,6 +180,7 @@ def value_portfolio(pf: dict, snap: Snapshot, cfg: Config, provider=None, today:
                 alerts.append(f"Short {label} delta {g['delta']:+.2f}: deep ITM, consider rolling up/out.")
             if qty > 0 and dte <= 10 and not itm:
                 alerts.append(f"Long {label} is OTM with {dte}d left: theta decay accelerating.")
+            h.source = pos.get("source", "manual")
             holdings.append(h)
             continue
 
@@ -187,7 +193,7 @@ def value_portfolio(pf: dict, snap: Snapshot, cfg: Config, provider=None, today:
                                 qty, value, beta, value * beta, 0.0, 0.0, 0.0, income,
                                 opt_par=A._num(inst.get("par", 0)) if kind == "preferred" else 0.0,
                                 day_pnl=(spot - prev) * qty if prev == prev else 0.0,
-                                name=str(q.get("name", sym))))
+                                name=str(q.get("name", sym)), source=pos.get("source", "manual")))
 
     cash = float(pf.get("cash", 0.0))
     nav = cash + sum(h.value for h in holdings)

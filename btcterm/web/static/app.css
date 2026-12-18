@@ -298,3 +298,10 @@ td.strike { text-align: center; font-weight: 650; background: var(--surface-2); 
 .editor-totals label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
 details > summary { cursor: pointer; color: var(--accent); font-size: 13px; }
 .nm.trunc { display: inline-block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.era-badge {
+  margin-left: 6px; font-size: 10.5px; font-weight: 650; padding: 1px 6px; border-radius: 4px;
+  border: 1px solid var(--border); color: var(--text-2); text-transform: uppercase; letter-spacing: .04em;
+}
+.checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px 18px; margin-top: 14px; }
+label.check { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+label.check input { margin-top: 3px; }

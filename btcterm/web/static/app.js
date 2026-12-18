@@ -177,7 +177,11 @@
       S.portfolio ? tile("Portfolio NAV", usd(S.portfolio.nav), h("span", null, h("span", { class: cls(S.portfolio.totals.pnl) }, usd(S.portfolio.totals.pnl)), h("span", { class: "muted" }, " total P&L")))
         : tile("Portfolio", "Not set up", h("a", { href: "#/portfolio" }, "Add holdings →")),
       S.portfolio ? tile("BTC exposure", ok(S.portfolio.btc_equiv_coins) ? S.portfolio.btc_equiv_coins.toFixed(3) + " ₿" : "—",
-        h("span", { class: "muted" }, `${num(S.portfolio.btc_equiv_usd / S.portfolio.nav, 2)}× NAV, beta-adjusted`)) : null);
+        h("span", { class: "muted" }, `${num(S.portfolio.btc_equiv_usd / S.portfolio.nav, 2)}× NAV, beta-adjusted`)) : null,
+      S.era && ok(S.era.bank_cash) ? tile("Bank cash · Era", usd(S.era.bank_cash),
+        h("span", { class: "muted" }, ok(S.era.months_covered) ? `${num(S.era.months_covered, 1)} months of spending` : "")) : null,
+      S.era && ok(S.era.monthly_surplus) ? tile("Monthly surplus · Era", h("span", { class: cls(S.era.monthly_surplus) }, usd(S.era.monthly_surplus)),
+        h("span", { class: "muted" }, "avg. last 90 days")) : null);
 
     const top = S.moves.slice(0, 3);
     const hist = S.history;
@@ -209,6 +213,7 @@
           perf),
         h("div", { class: "stack" },
           card("Market regime", null, h("dl", { class: "kv" }, regime.map(([k, v]) => [h("dt", null, k), h("dd", null, v)]))),
+          eraCard(),
           sigs)));
   }
 
@@ -382,7 +387,10 @@
         h("button", { class: "primary", type: "button", onclick: () => openEditor(root) }, "Add holdings")));
       return root;
     }
-    root.append(h("div", { class: "toolbar" }, h("button", { class: "primary small", type: "button", onclick: () => openEditor(root) }, "Edit holdings")));
+    const nEra = P.holdings.filter(x => x.source === "era").length;
+    root.append(h("div", { class: "toolbar" }, h("button", { class: "primary small", type: "button", onclick: () => openEditor(root) }, "Edit holdings"),
+      nEra ? h("span", { class: "muted small" }, `${nEra} position${nEra > 1 ? "s come" : " comes"} from your brokerage via Era (tagged Era) and update on their own; they aren't edited here.`) : null,
+      S.era?.has_key ? h("span", { class: "muted small" }, S.era.last_push ? `Shared to Era ${new Date(S.era.last_push).toLocaleString()}` : "Not yet shared to Era") : null));
     const tt = P.totals;
     root.append(h("div", { class: "tiles" },
       tile("Net asset value", usd(P.nav), h("span", null, h("span", { class: cls(tt.day_pnl) }, (tt.day_pnl > 0 ? "+" : "") + usd(tt.day_pnl)), h("span", { class: "muted" }, " today"))),
@@ -421,7 +429,7 @@
       table([{ label: "BTC move", l: true, f: r => spct(r.btc_move, 0) }, { label: "P&L", f: r => usd(r.pnl) }, { label: "% of NAV", f: r => signed(r.pnl_pct) }], sc)));
 
     const holdings = card("Holdings", null, table([
-      { label: "Position", l: true, f: r => h("span", null, h("span", { class: "sym" }, r.label), r.kind !== "option" && r.name && r.name !== r.label ? h("span", { class: "nm trunc", title: r.name }, r.name.replace(" [demo]", "")) : null) },
+      { label: "Position", l: true, f: r => h("span", null, h("span", { class: "sym" }, r.label), r.source === "era" ? h("span", { class: "era-badge", title: "Imported from your brokerage via Era" }, "Era") : null, r.kind !== "option" && r.name && r.name !== r.label ? h("span", { class: "nm trunc", title: r.name }, r.name.replace(" [demo]", "")) : null) },
       { label: "Qty", f: r => num(r.qty, Math.abs(r.qty) < 10 ? 4 : 0) }, { label: "Cost", f: r => px(r.cost) }, { label: "Mark", f: r => px(r.price) },
       { label: "Value", f: r => usd(r.value) }, { label: "Today", f: r => h("span", { class: cls(r.day_pnl) }, usd(r.day_pnl)) },
       { label: "P&L", f: r => h("span", { class: cls(r.pnl) }, usd(r.pnl)) },
@@ -618,7 +626,7 @@
       try {
         await api("/api/portfolio", { method: "PUT", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ portfolio: { cash: +cash.value || 0, positions, targets, limits } }) });
-        msg.className = "muted small"; msg.textContent = "Saved. Recalculating…";
+        msg.className = "muted small"; msg.textContent = "Saved. Recalculating…" + (S.era?.has_key && S.era?.enabled ? " Updating Era in the background." : "");
         await load(false);
         location.hash = "#/portfolio"; route();
       } catch (e) { msg.textContent = "Error: " + e.message; msg.className = "neg small"; }
@@ -691,9 +699,96 @@
       } catch (e) { msg.textContent = "Error: " + e.message; }
     };
     root.append(h("div", { class: "stack" },
+      await eraSettingsCard(),
       card("General", D.path, h("div", { class: "form-grid" }, h("label", null, "Risk-free rate (%)", rf), h("label", null, "BTC options source", src))),
       h("div", { class: "grid g2" }, cards),
       h("div", { class: "row-actions" }, h("button", { class: "primary", type: "button", onclick: save }, "Save settings"), msg)));
+  }
+
+  // ---------- Era link ----------
+  function eraCard() {
+    const E = S.era || {};
+    if (!E.has_key) return card("Era", null,
+      h("p", { class: "muted small", style: "margin:0 0 10px" }, "Link Era to bring in your bank cash, monthly cash flow and brokerage holdings, and to share this portfolio with your Era chats."),
+      h("a", { href: "#/settings" }, "Connect Era →"));
+    return card("Era", E.error ? h("span", { class: "neg small" }, "Last sync failed") : (E.fetched_at ? "synced " + new Date(E.fetched_at).toLocaleTimeString() : ""),
+      h("dl", { class: "kv" },
+        h("dt", null, "Bank cash"), h("dd", null, usd(E.bank_cash)),
+        h("dt", null, "Card balances"), h("dd", null, usd(E.card_debt)),
+        h("dt", null, "Spending / month"), h("dd", null, usd(E.monthly_expense)),
+        h("dt", null, "Surplus / month"), h("dd", { class: cls(E.monthly_surplus) }, usd(E.monthly_surplus)),
+        h("dt", null, "Reserve covered"), h("dd", null, ok(E.months_covered) ? `${num(E.months_covered, 1)} of ${num(E.reserve_months, 0)} months` : "—"),
+        h("dt", null, "Holdings from Era"), h("dd", null, String(E.holdings_count ?? 0)),
+        h("dt", null, "Shared to Era"), h("dd", null, E.last_push ? new Date(E.last_push).toLocaleString() : "not yet")),
+      (E.warnings || []).slice(0, 2).map(w => h("p", { class: "small", style: "margin:10px 0 0;color:var(--text-2)" }, "⚠ " + w)),
+      E.holdings_note ? h("p", { class: "muted small", style: "margin:10px 0 0" }, E.holdings_note) : null,
+      E.error ? h("p", { class: "neg small", style: "margin:10px 0 0" }, E.error) : null);
+  }
+
+  async function eraSettingsCard() {
+    let D;
+    try { D = await api("/api/era"); } catch (e) { return card("Era", null, h("div", { class: "notice err" }, e.message)); }
+    const st = D.settings;
+    const key = h("input", { type: "password", autocomplete: "off", placeholder: D.has_key ? `Saved (${D.key_hint}). Paste a new key to replace` : "Paste your Era API key", style: "width:100%" });
+    const url = h("input", { type: "text", value: st.url || "", style: "width:100%" });
+    const reserve = h("input", { type: "number", step: "any", min: 0, value: st.reserve_months ?? 6 });
+    const chk = (k, label, hint) => { const i = h("input", { type: "checkbox", checked: !!st[k], "data-era": k }); return h("label", { class: "check" }, i, h("span", null, h("b", null, label), h("br"), h("span", { class: "muted small" }, hint))); };
+    const msg = h("span", { class: "muted small" });
+    const box = h("div");
+    const body = () => {
+      const o = { url: url.value, reserve_months: reserve.value };
+      box.querySelectorAll("[data-era]").forEach(i => { o[i.dataset.era] = i.checked; });
+      if (key.value.trim()) o.api_key = key.value.trim();
+      return o;
+    };
+    const run = async (label, fn) => {
+      msg.className = "muted small"; msg.textContent = label + "…";
+      try { msg.textContent = await fn(); msg.className = "pos small"; }
+      catch (e) { msg.textContent = e.message; msg.className = "neg small"; }
+    };
+    const save = () => run("Saving", async () => {
+      await api("/api/era", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body()) });
+      key.value = ""; return "Saved.";
+    });
+    const test = () => run("Testing connection", async () => {
+      await api("/api/era", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body()) });
+      key.value = "";
+      const r = await api("/api/era/test", { method: "POST" });
+      return r.ok ? `Connected to ${r.endpoint} (${r.tool_count} tools).` : `Connected, but missing tools: ${r.missing.join(", ")}`;
+    });
+    const sync = () => run("Syncing with Era", async () => {
+      const r = await api("/api/era/sync", { method: "POST" });
+      await load(false);
+      return `Synced. Pulled ${usd(r.pulled.bank_cash)} bank cash and ${r.pulled.holdings_count ?? 0} holdings; shared your portfolio to Era.`;
+    });
+    const remove = () => run("Removing key", async () => {
+      await api("/api/era", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ clear_key: true }) });
+      await load(false); return "Key removed.";
+    });
+    box.append(...[
+      h("p", { class: "muted small", style: "margin:0 0 12px" },
+        "Brings in bank cash, card balances, 90-day cash flow and any brokerage holdings you connect in Era. Shares back a manual Era account, \"Investment terminal (btcterm)\", plus a note with your positions and top moves, so your Era chat in Claude can see this portfolio. ",
+        "Create an API key in the Era dashboard (era.app). It's stored on this computer only, in ~/.btcterm/secrets.json."),
+      h("div", { class: "form-grid", style: "grid-template-columns:2fr 2fr 1fr" },
+        h("label", null, "API key", key), h("label", null, "Era server", url), h("label", null, "Reserve (months of spending)", reserve)),
+      h("div", { class: "checks" },
+        chk("enabled", "Use Era", "Turn the whole link on or off"),
+        chk("import_holdings", "Import brokerage holdings", "Positions Era sees are added to your portfolio, tagged Era"),
+        chk("use_bank_cash", "Count spare bank cash", "Cash above your reserve can fund suggested moves"),
+        chk("push_on_save", "Share portfolio to Era on save", "Updates the Era account and note whenever you save holdings")),
+      h("div", { class: "row-actions" },
+        h("button", { class: "primary", type: "button", onclick: save }, "Save"),
+        h("button", { class: "ghost", type: "button", onclick: test }, "Test connection"),
+        h("button", { class: "ghost", type: "button", onclick: sync, disabled: !D.has_key }, "Sync now"),
+        D.has_key ? h("button", { class: "ghost", type: "button", onclick: remove }, "Remove key") : null,
+        msg),
+      D.last_push ? h("p", { class: "muted small", style: "margin:10px 0 0" }, "Last shared to Era: " + new Date(D.last_push).toLocaleString()) : null,
+      D.error ? h("p", { class: "neg small", style: "margin:6px 0 0" }, "Last pull error: " + D.error) : null,
+      D.push_error ? h("p", { class: "neg small", style: "margin:6px 0 0" }, "Last share error: " + D.push_error) : null,
+      h("p", { class: "muted small", style: "margin:12px 0 0" }, "No brokerage in Era yet? ",
+        h("a", { href: "https://era.app/app?autoconnect=true&kind=investments", target: "_blank", rel: "noopener" }, "Connect one in Era →"))
+    ].filter(Boolean));
+    return card("Era link", D.has_key ? "Key saved" : "Not connected", box);
   }
 
   // ---------- router ----------

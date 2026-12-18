@@ -70,8 +70,11 @@ def _pick(screen: pd.DataFrame | None, typ: str, lo=0.15, hi=0.30, dmin=21, dmax
 
 
 def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = None,
-                  screens: dict[str, pd.DataFrame] | None = None) -> list[Move]:
+                  screens: dict[str, pd.DataFrame] | None = None, era: dict | None = None) -> list[Move]:
+    """`era`: optional bank context from Era: bank_cash, card_debt, monthly_surplus,
+    monthly_expense, reserve_months, use_bank_cash (bool)."""
     screens = screens or {}
+    era = era or {}
     pf = pf or {}
     limits = pf.get("limits") or {}
     targets = {str(k): float(v) for k, v in (pf.get("targets") or {}).items()}
@@ -104,6 +107,18 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
     cash = report.cash if has_pf else NAN
     min_cash_pct = float(limits.get("min_cash_pct", 0.05))
     deployable = max(cash - nav * min_cash_pct, 0.0) if has_pf else NAN
+
+    # Bank context from Era: cash above an emergency reserve can fund moves
+    bank_cash = float(era.get("bank_cash", NAN)) if era else NAN
+    m_exp = float(era.get("monthly_expense", NAN)) if era else NAN
+    m_surplus = float(era.get("monthly_surplus", NAN)) if era else NAN
+    reserve_months = float(era.get("reserve_months", 6)) if era else 6
+    card_debt = float(era.get("card_debt", 0) or 0) if era else 0.0
+    reserve_need = reserve_months * m_exp + card_debt if _ok(m_exp) else NAN
+    bank_excess = bank_cash - reserve_need if _ok(bank_cash) and _ok(reserve_need) else NAN
+    months_covered = (bank_cash - card_debt) / m_exp if _ok(bank_cash) and _ok(m_exp) and m_exp > 0 else NAN
+    if has_pf and era.get("use_bank_cash") and _ok(bank_excess) and bank_excess > 0:
+        deployable += bank_excess
     max_beta = float(limits.get("max_btc_beta_exposure", 1.25))
     beta_lev = report.btc_equiv_usd / nav if has_pf and nav else NAN
     w = report.weights if has_pf else pd.DataFrame()
@@ -348,9 +363,60 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
     # ---- 9. Position maintenance -----------------------------------------
     if has_pf:
         for a in report.alerts:
+            if not a.startswith(("Short ", "Long ")):
+                continue  # data alerts (unpriced ticker, double count) stay on the Portfolio page
             moves.append(Move(f"alert-{len(moves)}", "Roll / close", "options", a.split(" ")[1] if " " in a else "",
                               a.split(":")[0], 80, "That position", payoff="Avoids an unwanted assignment or decay",
                               horizon="This week", why=[a], risks=["Rolling locks in a loss on the short leg."]))
+
+    # ---- 9b. Bank cash & monthly surplus (from Era) -----------------------
+    if _ok(months_covered) and months_covered < reserve_months:
+        short = reserve_need - bank_cash
+        moves.append(Move("build-reserve", "Build reserve", "hold", "Bank cash",
+                          f"Top up your emergency reserve ({months_covered:.1f} of {reserve_months:.0f} months)",
+                          _clamp(70 + (reserve_months - months_covered) * 4),
+                          f"Add ≈ {_usd(short)} before investing more",
+                          payoff="Keeps a bad month from forcing you to sell BTC-linked assets at the lows",
+                          horizon="Next 1-3 months",
+                          why=[f"Bank cash covers {months_covered:.1f} months of spending (net of card balances), "
+                               f"below your {reserve_months:.0f}-month target. Source: Era."],
+                          risks=["Slower portfolio growth while you build it."],
+                          invalidation="Reserve back above target."))
+    elif _ok(bank_excess) and bank_excess > 0:
+        trend_ok = not btc_down
+        best_signal = max((sg.score for sg in snap.signals), default=0)
+        score = 45 + (10 if trend_ok else -10) + (10 if best_signal >= 2 else 0)
+        tranche_amt = bank_excess / 3
+        moves.append(Move("deploy-bank-cash", "Deploy cash", "accumulate", "Bank → portfolio",
+                          f"Move idle bank cash into the portfolio in tranches",
+                          _clamp(score), f"{_usd(bank_excess)} above your {reserve_months:.0f}-month reserve; "
+                          f"≈ {_usd(tranche_amt)} a month over 3 months",
+                          payoff="Puts idle cash to work toward your targets without timing the market in one shot",
+                          horizon="3 months",
+                          why=[f"Era shows {_usd(bank_cash)} in checking/savings and ≈ {_usd(m_exp)}/month of spending, "
+                               f"so {_usd(bank_excess)} sits above a {reserve_months:.0f}-month reserve"
+                               + (f" after {_usd(card_debt)} of card balances." if card_debt else "."),
+                               "Spread it across the moves above, starting with the highest-conviction one."],
+                          risks=["Cash in checking may be earmarked (taxes, a purchase). Leave that out.",
+                                 "BTC-linked assets can fall 50%+; only deploy what you won't need."],
+                          invalidation="A big planned expense, or BTC breaking down."))
+    if _ok(m_surplus) and m_surplus > 0 and not (_ok(months_covered) and months_covered < reserve_months):
+        tg = targets or {"BTC": 0.4, "MSTR": 0.3, "income": 0.3}
+        tot = sum(v for k, v in tg.items() if k != "cash") or 1
+        split = ", ".join(f"{('Preferreds' if k == 'income' else k)} {_usd(m_surplus * v / tot)}"
+                          for k, v in tg.items() if k != "cash" and v > 0)
+        moves.append(Move("dca-surplus", "Invest monthly", "accumulate", "Monthly surplus",
+                          f"Automate a monthly buy from your ≈ {_usd(m_surplus)}/month surplus",
+                          _clamp(50 + (8 if not btc_down else -5)),
+                          f"Up to {_usd(m_surplus)}/month: {split}",
+                          payoff="Dollar-cost averaging removes timing risk and steadily builds the positions",
+                          horizon="Ongoing, review quarterly",
+                          why=[f"Era's last 90 days: income {_usd(era.get('income_90d'))}, spending {_usd(era.get('expense_90d'))}, "
+                               f"net ≈ {_usd(m_surplus)} a month.",
+                               "The split follows your portfolio targets" + ("." if targets else " (defaults until you set targets).")],
+                          risks=["The surplus may be overstated if transfers or card payments are counted as income in Era. "
+                                 "Check the Settings page warning.", "Irregular income makes a fixed amount risky; start with half."],
+                          invalidation="Surplus turning negative, or a large planned expense."))
 
     # ---- 10. Baselines: keep cash / do nothing ----------------------------
     best_other = max([m.conviction for m in moves], default=0)
@@ -358,6 +424,8 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
     cash_pct = cash / nav if has_pf and nav else NAN
     hold_score = 72 - best_other * 0.55
     why_cash = [f"Cash earns ≈ {rf*100:.1f}% risk-free while you wait. Optionality has value."]
+    if _ok(months_covered):
+        why_cash.append(f"Bank cash covers {months_covered:.1f} months of spending (Era).")
     if btc_down and not oversold:
         hold_score += 18
         why_cash.append("BTC is below its 50- and 200-day averages and not yet oversold. No rush to catch a falling knife.")

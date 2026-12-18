@@ -15,6 +15,16 @@ settings:
   refresh_seconds: 300        # TUI auto-refresh; 0 disables
   btc_options_source: deribit  # deribit | ibit  (ibit = BTC proxy via IBIT ETF options)
 
+# Era (era.app) link: bank cash, cash flow and brokerage holdings in; your
+# terminal portfolio out. The API key lives in ~/.btcterm/secrets.json, not here.
+era:
+  enabled: true
+  url: "https://context.era.app"
+  import_holdings: true        # add brokerage positions Era knows about
+  use_bank_cash: true          # count bank cash above the reserve as deployable
+  reserve_months: 6            # emergency reserve, in months of spending
+  push_on_save: true           # update Era whenever you save your portfolio
+
 instruments:
   BTC:
     kind: crypto

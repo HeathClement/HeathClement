@@ -19,6 +19,7 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from .. import era as E
 from .. import options as O
 from ..config import USER_PATHS, Config, load_config
 from ..data import Provider, make_provider
@@ -66,6 +67,9 @@ class State:
         self.demo = demo
         self.portfolio_path = Path(portfolio_path)
         self.lock = threading.Lock()
+        self.era_cache = E.EraCache()
+        self.last_push: dict | None = None
+        self.push_error: str | None = None
         self._reload()
 
     def _reload(self):
@@ -83,6 +87,10 @@ class State:
                 self.snap = build_snapshot(self.p, self.cfg)
                 self.snap_t = time.time()
             return self.snap
+
+    def era_settings(self) -> dict:
+        return {**{"enabled": True, "url": E.DEFAULT_URL, "import_holdings": True, "use_bank_cash": True,
+                   "reserve_months": 6, "push_on_save": True}, **(self.cfg.raw.get("era") or {})}
 
     def portfolio(self) -> dict | None:
         if not self.portfolio_path.exists():
@@ -118,13 +126,16 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
     st = State(cfg_path, demo, portfolio_path)
     app = FastAPI(title="btcterm", docs_url=None, redoc_url=None)
 
-    @app.get("/api/state")
-    def state(refresh: bool = False):
-        try:
-            snap = st.snapshot(force=refresh)
-        except Exception as e:
-            raise HTTPException(502, f"market data failed: {e}")
+    def compute(refresh: bool = False, era_refresh: bool = False) -> dict:
+        snap = st.snapshot(force=refresh)
+        es = st.era_settings()
+        era_snap = st.era_cache.get(es, force=era_refresh or refresh)
         pf = st.portfolio()
+        if era_snap and es.get("import_holdings") and era_snap.holdings:
+            pf = dict(pf or {"cash": 0.0, "positions": []})
+            pf["positions"] = list(pf.get("positions") or []) + [
+                {"symbol": h.symbol, "qty": h.qty, "source": "era", **({"cost": h.cost} if h.cost == h.cost else {})}
+                for h in era_snap.holdings if "option" not in (h.security_type or "").lower()]
         report, grid = None, None
         if pf:
             try:
@@ -139,8 +150,47 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
                 screens["MSTR"] = O.premium_screen(sc, st.p.option_spot("MSTR"), 0.08, 0.40)
         except Exception as e:
             snap.errors.append(f"MSTR screen: {e}")
-        moves = suggest_moves(snap, st.cfg, report, pf, screens)
+        era_ctx = None
+        if era_snap:
+            era_ctx = {"bank_cash": era_snap.bank_cash, "card_debt": era_snap.card_debt,
+                       "monthly_surplus": era_snap.monthly_surplus, "monthly_expense": era_snap.monthly_expense,
+                       "income_90d": era_snap.income_90d, "expense_90d": era_snap.expense_90d,
+                       "reserve_months": float(es.get("reserve_months", 6)), "use_bank_cash": bool(es.get("use_bank_cash"))}
+        moves = suggest_moves(snap, st.cfg, report, pf, screens, era_ctx)
+        return {"snap": snap, "pf": pf, "report": report, "grid": grid, "moves": moves, "era": era_snap, "es": es}
 
+    def era_payload(c: dict) -> dict:
+        es, es_snap = c["es"], c["era"]
+        out = {"has_key": bool(E.get_api_key()), "enabled": bool(es.get("enabled")), "error": st.era_cache.error,
+               "push_error": st.push_error, "last_push": st.last_push or E.load_state().get("last_push")}
+        if es_snap:
+            m_exp = es_snap.monthly_expense
+            out.update({
+                "fetched_at": es_snap.fetched_at, "bank_cash": es_snap.bank_cash, "card_debt": es_snap.card_debt,
+                "monthly_surplus": es_snap.monthly_surplus, "monthly_expense": m_exp,
+                "income_90d": es_snap.income_90d, "expense_90d": es_snap.expense_90d,
+                "months_covered": (es_snap.bank_cash - es_snap.card_debt) / m_exp if m_exp and m_exp == m_exp and m_exp > 0 else None,
+                "reserve_months": es.get("reserve_months"), "holdings_count": len(es_snap.holdings),
+                "holdings_note": es_snap.holdings_note, "warnings": es_snap.warnings, "accounts": es_snap.accounts})
+        return out
+
+    def do_push(c: dict) -> dict:
+        report = c["report"]
+        if report is None:
+            raise E.EraError("Nothing to push yet: add holdings first.")
+        value = report.cash + sum(h.value for h in report.holdings if h.source != "era")
+        res = E.push(E.EraClient(E.get_api_key(), c["es"].get("url", E.DEFAULT_URL)), report, c["moves"],
+                     value_not_in_era=value)
+        st.last_push, st.push_error = res["pushed_at"], None
+        return res
+
+    @app.get("/api/state")
+    def state(refresh: bool = False):
+        try:
+            c = compute(refresh)
+        except Exception as e:
+            raise HTTPException(502, f"market data failed: {e}")
+        snap, report, grid, moves = c["snap"], c["report"], c["grid"], c["moves"]
         vol = {}
         for s, v in snap.vol.items():
             t = snap.tech.get(s)
@@ -173,7 +223,75 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
             "portfolio": port,
             "has_portfolio_file": st.portfolio_path.exists(),
             "options_underlyings": st.cfg.options_underlyings,
+            "era": era_payload(c),
         }))
+
+    # ---- Era link ----------------------------------------------------------
+    @app.get("/api/era")
+    def era_status():
+        key = E.get_api_key()
+        return clean({"has_key": bool(key), "key_hint": ("…" + key[-4:]) if key else None,
+                      "settings": st.era_settings(), "last_push": st.last_push or E.load_state().get("last_push"),
+                      "error": st.era_cache.error, "push_error": st.push_error})
+
+    @app.put("/api/era")
+    def era_save(body: dict = Body(...)):
+        if body.get("clear_key"):
+            E.set_api_key(None)
+        elif body.get("api_key"):
+            E.set_api_key(str(body["api_key"]))
+        new = {}
+        for k in ("enabled", "import_holdings", "use_bank_cash", "push_on_save"):
+            if k in body:
+                new[k] = bool(body[k])
+        if body.get("url"):
+            new["url"] = str(body["url"]).strip()
+        if body.get("reserve_months") not in (None, ""):
+            new["reserve_months"] = float(body["reserve_months"])
+        path = user_cfg_path()
+        cur = (yaml.safe_load(path.read_text()) if path.exists() else {}) or {}
+        cur["era"] = {**(cur.get("era") or {}), **new}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# Saved by the btcterm app: overrides btcterm/default_config.yaml\n"
+                        + yaml.safe_dump(cur, sort_keys=False))
+        if not st.cfg_path:
+            st.cfg_path = str(path)
+        with st.lock:
+            st._reload()
+        st.era_cache = E.EraCache()
+        return {"ok": True}
+
+    @app.post("/api/era/test")
+    def era_test():
+        key = E.get_api_key()
+        if not key:
+            raise HTTPException(400, "Add your Era API key first.")
+        try:
+            c = E.EraClient(key, st.era_settings().get("url", E.DEFAULT_URL))
+            c.connect()
+            tools = c.list_tools()
+        except Exception as e:
+            raise HTTPException(502, str(e))
+        need = ["accounts__list_financial_accounts", "insights__get_cash_flow_summary", "holdings__list_holdings",
+                "accounts__manage_account", "knowledge__remember"]
+        missing = [t for t in need if t not in tools]
+        return {"ok": not missing, "endpoint": c.url, "tool_count": len(tools), "missing": missing}
+
+    @app.post("/api/era/sync")
+    def era_sync(push: bool = True):
+        if not E.get_api_key():
+            raise HTTPException(400, "Add your Era API key first.")
+        c = compute(era_refresh=True)
+        if st.era_cache.error:
+            raise HTTPException(502, st.era_cache.error)
+        out = {"pulled": era_payload(c)}
+        if push:
+            try:
+                out["pushed"] = do_push(c)
+            except Exception as e:
+                st.push_error = str(e)
+                raise HTTPException(502, f"Pulled from Era, but pushing failed: {e}")
+        return JSONResponse(clean(out))
 
     @app.get("/api/options")
     def options(sym: str, expiry: str | None = None, width: float = 0.35):
@@ -274,7 +392,15 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
             if vals:
                 out[k] = vals
         st.portfolio_path.write_text("# Saved by the btcterm app\n" + yaml.safe_dump(out, sort_keys=False))
-        return {"ok": True}
+        pushing = bool(E.get_api_key() and st.era_settings().get("enabled") and st.era_settings().get("push_on_save"))
+        if pushing:
+            def bg():
+                try:
+                    do_push(compute())
+                except Exception as e:
+                    st.push_error = str(e)
+            threading.Thread(target=bg, daemon=True).start()
+        return {"ok": True, "era_push": "started" if pushing else None}
 
     # ---- settings (config overrides) --------------------------------------
     EDITABLE = {

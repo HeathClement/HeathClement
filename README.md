@@ -52,6 +52,26 @@ Conviction is a heuristic for ranking, not a probability. Sizes are computed ind
 The terminal views are still there: `btcterm tui`, `btcterm dash`, `btcterm scan`,
 `btcterm chain MSTR`, `btcterm screen MSTR`, `btcterm portfolio --scenario`. See `btcterm -h`.
 
+## Era link (bank cash, cash flow, brokerage holdings)
+
+The app connects to [Era](https://era.app), the service behind the Era Context connector, in both directions:
+
+* **From Era:** checking and savings cash, card balances, 90-day cash flow (monthly spending and
+  surplus) and any brokerage holdings you've connected in Era. Era holdings are added to your
+  portfolio tagged **Era**. New moves use this: *Build reserve* when bank cash covers fewer months
+  than your target, *Deploy cash* for cash above the reserve, and *Invest monthly* to split your
+  surplus by your targets.
+* **To Era:** a manual brokerage account, "Investment terminal (btcterm)", whose balance is your
+  terminal cash plus the positions Era doesn't already see. Also a saved note with your positions and
+  top moves. A Claude chat using the Era connector can then review your portfolio next to your
+  cash flow.
+
+**Set up:** create an API key in the Era dashboard, then open **Settings → Era link**, paste it and
+click **Test connection** and **Sync now**. The key is stored only on your computer in
+`~/.btcterm/secrets.json`, or you can set the `ERA_API_KEY` environment variable instead. Once set
+up, the portfolio is shared to Era every time you save holdings, which you can turn off. To have
+brokerage positions sync on their own, connect your brokerage in Era: Era app → connect → Investments.
+
 ## Data sources
 
 * **Yahoo Finance** (via `yfinance`): equities, preferreds, BTC-USD spot, and listed options chains
