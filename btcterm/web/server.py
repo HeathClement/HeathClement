@@ -588,12 +588,59 @@ def _probe(url: str) -> str:
         return "other" if s.connect_ex((host, int(port))) == 0 else "free"
 
 
+def _is_btcterm(url: str) -> bool:
+    """True if an (older) btcterm answers on this URL: every version has /api/state."""
+    import requests
+    try:
+        r = requests.get(url + "api/portfolio", timeout=2)
+        return r.ok and "exists" in r.json()
+    except (requests.RequestException, ValueError):
+        return False
+
+
+def _pid_on_port(port: int) -> int | None:
+    """Process listening on 127.0.0.1:port (Windows netstat / Unix lsof)."""
+    import subprocess
+    try:
+        if sys.platform == "win32":
+            out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=10).stdout
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) >= 5 and parts[3].upper() == "LISTENING" and parts[1].endswith(f":{port}"):
+                    return int(parts[4])
+        else:
+            out = subprocess.run(["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True, timeout=10).stdout
+            return int(out.split()[0]) if out.strip() else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return None
+
+
 def _take_over(url: str) -> bool:
-    """Ask an older btcterm on this port to quit so the new version can start."""
+    """Make an older btcterm on this port go away so the new version can start:
+    ask it to quit, and if it's too old to understand that, stop its process."""
     import requests
     try:
         requests.post(url + "api/quit", timeout=1.5)
     except requests.RequestException:
+        pass
+    for _ in range(12):
+        time.sleep(0.25)
+        if _probe(url) == "free":
+            return True
+    if not _is_btcterm(url):
+        return False  # some other program owns the port; leave it alone
+    pid = _pid_on_port(int(url.rstrip("/").rsplit(":", 1)[1]))
+    if not pid or pid == os.getpid():
+        return False
+    try:
+        if sys.platform == "win32":
+            import subprocess
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=10)
+        else:
+            import signal
+            os.kill(pid, signal.SIGTERM)
+    except (OSError, Exception):
         return False
     for _ in range(20):
         time.sleep(0.25)
