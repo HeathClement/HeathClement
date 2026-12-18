@@ -12,6 +12,19 @@ btcterm --demo            # same, with synthetic offline data
 
 The app runs locally at http://127.0.0.1:8765 and is not exposed to your network. Stop it with Ctrl+C.
 
+### Pin it to the Windows taskbar
+
+From the folder that holds your `portfolio.yaml`, run:
+
+```
+python -m btcterm install-shortcut
+```
+
+This adds **BTC Treasury Desk** to the Start menu and the desktop. Press the Windows key, type
+*BTC Treasury Desk*, right-click it and choose **Pin to taskbar**. Clicking it opens the app in its
+own window with no console. Closing the window leaves the app running quietly in the background, so
+it reopens instantly; use **Quit app** at the bottom of the sidebar to stop it.
+
 ## Pages
 
 | Page | What you get |

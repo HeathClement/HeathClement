@@ -843,6 +843,12 @@
   setTheme(localStorage.getItem("btcterm-theme") || "dark");
   $("#theme-toggle").addEventListener("click", () => { setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); route(); });
   $("#refresh").addEventListener("click", () => load(true));
+  $("#quit-app").addEventListener("click", async () => {
+    if (!confirm("Quit BTC Treasury Desk? This stops it running in the background.")) return;
+    try { await fetch("/api/quit", { method: "POST" }); } catch (_) { }
+    document.body.replaceChildren(h("div", { class: "empty", style: "padding-top:20vh" }, h("h2", null, "BTC Treasury Desk has stopped"), "You can close this window. Start it again from the taskbar."));
+    setTimeout(() => window.close(), 400);
+  });
   addEventListener("hashchange", route);
   let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(route, 200); });
   route();

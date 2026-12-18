@@ -44,6 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     a_app.add_argument("--port", type=int, default=8765)
     a_app.add_argument("--portfolio", default="portfolio.yaml")
     a_app.add_argument("--no-browser", action="store_true")
+    a_app.add_argument("--window", action="store_true", help="open as a standalone app window (Edge/Chrome)")
+    sub.add_parser("install-shortcut", help="Windows: add BTC Treasury Desk to the Start menu and desktop")
     sub.add_parser("tui", help="keyboard-driven terminal UI")
     sub.add_parser("dash", help="one-shot dashboard")
     sub.add_parser("quotes", help="prices, returns, vol, beta")
@@ -83,7 +85,18 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "app":
         from .web.server import run as run_app
         run_app(a.config, a.demo, getattr(a, "portfolio", "portfolio.yaml"), port=getattr(a, "port", 8765),
-                open_browser=not getattr(a, "no_browser", False))
+                open_browser=not getattr(a, "no_browser", False), window=getattr(a, "window", False))
+        return 0
+    if cmd == "install-shortcut":
+        from .desktop import install_shortcut
+        try:
+            made = install_shortcut(Path.cwd())
+        except Exception as e:
+            console.print(f"[red]{e}[/]")
+            return 1
+        console.print("Created:\n  " + "\n  ".join(made))
+        console.print("Your portfolio and settings will be read from: " + str(Path.cwd()))
+        console.print("[bold]To pin it:[/] press the Windows key, type [bold]BTC Treasury Desk[/], right-click it, choose [bold]Pin to taskbar[/].")
         return 0
 
     if cmd == "init-portfolio":

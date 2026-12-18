@@ -8,6 +8,8 @@ import dataclasses
 import datetime as dt
 import json
 import math
+import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -227,6 +229,12 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
             "options_underlyings": st.cfg.options_underlyings,
             "era": era_payload(c),
         }))
+
+    @app.post("/api/quit")
+    def quit_app():
+        """Stop the background server (used by the app window's Quit button)."""
+        threading.Timer(0.3, lambda: os._exit(0)).start()
+        return {"ok": True}
 
     # ---- AI assistant ------------------------------------------------------
     convos = AI.Conversations()
@@ -521,13 +529,34 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
     return app
 
 
-def run(cfg_path=None, demo=False, portfolio_path="portfolio.yaml", host="127.0.0.1", port=8765, open_browser=True):
-    import uvicorn
+def _already_running(url: str) -> bool:
+    import requests
+    try:
+        return requests.get(url + "api/ai", timeout=1.5).ok
+    except requests.RequestException:
+        return False
+
+
+def run(cfg_path=None, demo=False, portfolio_path="portfolio.yaml", host="127.0.0.1", port=8765,
+        open_browser=True, window=False):
     import webbrowser
 
-    app = create_app(cfg_path, demo, portfolio_path)
+    import uvicorn
+
+    from ..desktop import open_window
+
     url = f"http://{host}:{port}/"
+    show = (lambda: open_window(url)) if window else (lambda: webbrowser.open(url))
+    if _already_running(url):  # second launch from the taskbar: just show the window
+        if open_browser:
+            show()
+        return
+    if sys.stdout is None or sys.stderr is None:  # started without a console (pythonw / shortcut)
+        log = E.HOME / "app.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        sys.stdout = sys.stderr = open(log, "a", buffering=1)
+    app = create_app(cfg_path, demo, portfolio_path)
     if open_browser:
-        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+        threading.Timer(1.2, show).start()
     print(f"btcterm app running at {url}  (Ctrl+C to stop)")
     uvicorn.run(app, host=host, port=port, log_level="warning")
