@@ -85,3 +85,31 @@ def test_mark_endpoint(tmp_path):
     k = o["strikes"][len(o["strikes"]) // 2]
     o = c.get("/api/mark", params={"sym": "MSTR", "type": "call", "expiry": exp, "strike": k}).json()
     assert o["option"]["mid"] > 0
+
+
+def test_income_goal_reranks_moves(tmp_path):
+    cfg, p, snap = _snap()
+    pf = yaml.safe_load(EXAMPLE)
+    pf["cash"] = 60000
+    base = {m.id: m.conviction for m in suggest_moves(snap, cfg, value_portfolio(pf, snap, cfg, p, today=TODAY), pf)}
+    pf["goals"] = {"objective": "income", "income_target_monthly": 2000}
+    ms = suggest_moves(snap, cfg, value_portfolio(pf, snap, cfg, p, today=TODAY), pf)
+    got = {m.id: m for m in ms}
+    assert {"income-ladder", "income-target", "mstr-to-strk"} <= set(got)
+    assert got["buy-mstr"].conviction < base["buy-mstr"]          # growth buys rank lower
+    assert got["buy-strc"].conviction > base["buy-strc"]          # income buys rank higher
+    assert ms[0].kind == "income"
+
+
+def test_goals_api_and_editor_roundtrip(tmp_path):
+    pf = tmp_path / "pf.yaml"
+    pf.write_text(EXAMPLE)
+    c = TestClient(create_app(demo=True, portfolio_path=str(pf)))
+    assert c.put("/api/goals", json={"objective": "income", "income_target_monthly": "3000", "bogus": 1}).json()["goals"] == \
+        {"objective": "income", "income_target_monthly": 3000.0}
+    s = c.get("/api/state").json()
+    assert s["goals"]["objective"] == "income" and s["moves"][0]["kind"] == "income"
+    # saving holdings from the editor keeps goals
+    c.put("/api/portfolio", json={"portfolio": {"cash": 1, "positions": [], "goals": {"objective": "growth", "notes": "x"}}})
+    assert yaml.safe_load(pf.read_text())["goals"] == {"objective": "growth", "notes": "x"}
+    assert c.get("/api/version").json()["app"] == "btcterm"

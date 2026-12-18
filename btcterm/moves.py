@@ -69,6 +69,18 @@ def _pick(screen: pd.DataFrame | None, typ: str, lo=0.15, hi=0.30, dmin=21, dmax
     return d.sort_values("ann_yield", ascending=False).iloc[0]
 
 
+GOAL_LABELS = {"income": "maximum income", "growth": "growth", "btc": "accumulate bitcoin exposure",
+               "balanced": "balanced"}
+
+
+def _f_or_nan(x) -> float:
+    try:
+        v = float(x)
+        return v if math.isfinite(v) else NAN
+    except (TypeError, ValueError):
+        return NAN
+
+
 def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = None,
                   screens: dict[str, pd.DataFrame] | None = None, era: dict | None = None) -> list[Move]:
     """`era`: optional bank context from Era: bank_cash, card_debt, monthly_surplus,
@@ -78,6 +90,8 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
     pf = pf or {}
     limits = pf.get("limits") or {}
     targets = {str(k): float(v) for k, v in (pf.get("targets") or {}).items()}
+    goals = pf.get("goals") or {}
+    objective = str(goals.get("objective") or "balanced")
     moves: list[Move] = []
 
     # ---- context --------------------------------------------------------
@@ -283,6 +297,67 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
             invalidation="Rate cut below market, dividend suspension, or BTC coverage falling under ~2x.",
         ))
 
+    # ---- 4b. Income-first goal --------------------------------------------
+    if objective == "income":
+        cur_income = report.annual_income if has_pf else 0.0
+        top = [p for p in ranked if p.cumulative][:3] or ranked[:3]
+        if top:
+            wts = [max(p.current_yield, 0.0001) for p in top]
+            tot_w = sum(wts)
+            split = [(p, w / tot_w) for p, w in zip(top, wts)]
+            blended = sum(p.current_yield * w for p, w in split)
+            budget = deployable if has_pf and _ok(deployable) else NAN
+            mix = ", ".join(f"{p.symbol} {w*100:.0f}%" for p, w in split)
+            if _ok(budget) and budget > 0:
+                add_inc = budget * blended
+                moves.append(Move("income-ladder", "Build income", "income", " / ".join(p.symbol for p, _ in split),
+                                  f"Put {_usd(budget)} of spare cash into a preferred income ladder ({blended*100:.1f}% blended)",
+                                  _clamp(62 + blended * 100), f"{_usd(budget)}: {mix}", budget,
+                                  payoff=f"≈ {_usd(add_inc)}/yr more income (≈ {_usd(add_inc/12)}/month)",
+                                  horizon="Now, in 2-3 buys",
+                                  why=["Your goal is maximum income.",
+                                       f"Splits across the best risk-adjusted preferreds rather than chasing the single highest yield: "
+                                       f"{', '.join(f'{p.symbol} {p.current_yield*100:.1f}% (rank {p.seniority} at {p.issuer})' for p, _ in split)}.",
+                                       "Mixing issuers (Strategy and Strive) and seniority spreads the dividend risk."],
+                                  risks=["All of these depend on bitcoin treasury companies; a deep BTC bear market is the shared risk.",
+                                         "Variable rates can be cut; prices can fall below what you paid."],
+                                  invalidation="BTC coverage of the issuers' obligations falling sharply, or a rate cut."))
+            tgt_m = _f_or_nan(goals.get("income_target_monthly"))
+            if _ok(tgt_m) and tgt_m > 0:
+                gap_yr = tgt_m * 12 - cur_income
+                if gap_yr > 0:
+                    need = gap_yr / blended if blended else NAN
+                    moves.append(Move("income-target", "Income gap", "income", "Income target",
+                                      f"You're {_usd(gap_yr/12)}/month short of your {_usd(tgt_m)}/month income target",
+                                      _clamp(55 + min(gap_yr / max(tgt_m * 12, 1), 1) * 25),
+                                      f"≈ {_usd(need)} more invested at {blended*100:.1f}% would close it",
+                                      need, payoff=f"From {_usd(cur_income/12)}/month today to {_usd(tgt_m)}/month",
+                                      horizon="Plan over the next months",
+                                      why=[f"Preferred dividends today: {_usd(cur_income)}/yr ({_usd(cur_income/12)}/month).",
+                                           "Option premium (covered calls, cash-secured puts) can add to this but varies month to month."
+                                           + (f" Era shows a ≈ {_usd(m_surplus)}/month surplus you could direct here." if _ok(m_surplus) and m_surplus > 0 else "")],
+                                      risks=["Reaching for yield concentrates risk in the most junior or least covered issues."],
+                                      invalidation="A change in your income need."))
+        # Turn growth shares into income without giving up all the upside
+        strk = next((p for p in snap.prefs if p.symbol == "STRK" and _ok(p.current_yield)), None)
+        mstr_sh = held.get("MSTR", 0.0) if has_pf else 0.0
+        mstr_px = _f_or_nan(snap.quotes.get("MSTR", {}).get("price"))
+        if strk and mstr_sh >= 20 and _ok(mstr_px):
+            amt = mstr_sh * mstr_px * 0.25
+            moves.append(Move("mstr-to-strk", "Swap", "income", "MSTR → STRK",
+                              f"Swap a quarter of your MSTR common into STRK ({strk.current_yield*100:.1f}% yield, convertible)",
+                              _clamp(58 + (10 if _ok(strk.conversion_premium) and strk.conversion_premium < 1 else 0)),
+                              f"≈ {_usd(amt)} ({mstr_sh*0.25:,.0f} shares)", amt,
+                              payoff=f"≈ {_usd(amt * strk.current_yield)}/yr of dividends from shares that pay none today",
+                              horizon="Now",
+                              why=["MSTR common pays no dividend; STRK pays 8% on $100 par and converts into 0.1 MSTR shares, "
+                                   "so you keep some upside if MSTR rallies hard.",
+                                   f"STRK is senior to MSTR common. Conversion premium today: {strk.conversion_premium*100:.0f}%."
+                                   if _ok(strk.conversion_premium) else "STRK is senior to MSTR common."],
+                              risks=["A taxable sale of MSTR if it's in a taxable account.",
+                                     "Less upside than common in a big rally (the conversion premium)."],
+                              invalidation="MSTR far below your cost basis (harvest the loss first) or STRK yield falling below ~7%."))
+
     # ---- 5. Swaps up the capital stack -----------------------------------
     by_sym = {p.symbol: p for p in snap.prefs}
     for sig in snap.signals:
@@ -401,7 +476,7 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
                                  "BTC-linked assets can fall 50%+; only deploy what you won't need."],
                           invalidation="A big planned expense, or BTC breaking down."))
     if _ok(m_surplus) and m_surplus > 0 and not (_ok(months_covered) and months_covered < reserve_months):
-        tg = targets or {"BTC": 0.4, "MSTR": 0.3, "income": 0.3}
+        tg = {"income": 1.0} if objective == "income" else (targets or {"BTC": 0.4, "MSTR": 0.3, "income": 0.3})
         tot = sum(v for k, v in tg.items() if k != "cash") or 1
         split = ", ".join(f"{('Preferreds' if k == 'income' else k)} {_usd(m_surplus * v / tot)}"
                           for k, v in tg.items() if k != "cash" and v > 0)
@@ -411,12 +486,29 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
                           f"Up to {_usd(m_surplus)}/month: {split}",
                           payoff="Dollar-cost averaging removes timing risk and steadily builds the positions",
                           horizon="Ongoing, review quarterly",
-                          why=[f"Era's last 90 days: income {_usd(era.get('income_90d'))}, spending {_usd(era.get('expense_90d'))}, "
+                          why=([f"Your goal is maximum income, so all of it goes to the preferred income sleeve."] if objective == "income" else []) + [f"Era's last 90 days: income {_usd(era.get('income_90d'))}, spending {_usd(era.get('expense_90d'))}, "
                                f"net ≈ {_usd(m_surplus)} a month.",
                                "The split follows your portfolio targets" + ("." if targets else " (defaults until you set targets).")],
                           risks=["The surplus may be overstated if transfers or card payments are counted as income in Era. "
                                  "Check the Settings page warning.", "Irregular income makes a fixed amount risky; start with half."],
                           invalidation="Surplus turning negative, or a large planned expense."))
+
+    # ---- Goal tilt ---------------------------------------------------------
+    TILT = {
+        "income": {"income": 15, "accumulate": -15, "options_sell": 10, "options_buy": -10},
+        "growth": {"income": -10, "accumulate": 10, "options_buy": 5},
+        "btc": {"income": -10, "accumulate": 15, "options_sell": -5},
+    }.get(objective, {})
+    label = GOAL_LABELS.get(objective, objective)
+    for m in moves:
+        k = m.kind
+        if k == "options":
+            k = "options_sell" if m.action.startswith("Sell") else "options_buy" if m.action.startswith("Buy") else k
+        d = TILT.get(k, 0)
+        if d:
+            m.conviction = _clamp(m.conviction + d)
+            if not any("your goal" in w.lower() for w in m.why):
+                m.why.append(f"{'Fits' if d > 0 else 'Less aligned with'} your goal: {label}.")
 
     # ---- 10. Baselines: keep cash / do nothing ----------------------------
     best_other = max([m.conviction for m in moves], default=0)

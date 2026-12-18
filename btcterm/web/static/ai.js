@@ -8,6 +8,7 @@
   let status = null;
 
   const SUGGESTIONS = [
+    "My goal is maximum income from this portfolio. Set that up and show me the plan.",
     "What should I do this week, given my portfolio and cash flow?",
     "Is MSTR cheap or expensive right now? Walk me through mNAV and the MSTR/BTC ratio.",
     "Which preferred gives the best risk-adjusted income right now?",
@@ -187,6 +188,7 @@
   }
 
   $("#ai-toggle").addEventListener("click", () => open());
+  $("#ai-fab").addEventListener("click", () => open(true));
   $("#ai-close").addEventListener("click", () => open(false));
   $("#ai-new").addEventListener("click", async () => {
     if (busy) return;

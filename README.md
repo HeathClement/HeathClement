@@ -65,6 +65,16 @@ Conviction is a heuristic for ranking, not a probability. Sizes are computed ind
 The terminal views are still there: `btcterm tui`, `btcterm dash`, `btcterm scan`,
 `btcterm chain MSTR`, `btcterm screen MSTR`, `btcterm portfolio --scenario`. See `btcterm -h`.
 
+## Goals
+
+Open **Portfolio → Edit holdings & goals** and set your main goal (maximum income, growth,
+accumulating bitcoin exposure, or balanced), a monthly income target, a risk tolerance and notes in
+your own words. You can also just tell the AI analyst, for example "my goal is maximum income,
+$3,000 a month", and it saves them. With **maximum income**, the suggested moves rank income first.
+New moves include a preferred income ladder for spare cash, an income-gap tracker against your
+target, swapping part of your MSTR into STRK, and pointing your monthly surplus at income. Growth
+buys rank lower.
+
 ## ✦ AI analyst
 
 Click **✦ Ask AI** (or press `/`) on any page to open a chat panel. The analyst runs on Claude and

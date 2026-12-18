@@ -157,6 +157,7 @@
     const list = S.moves.filter(m => ui.moveKind === "all" || m.kind === ui.moveKind);
     return h("div", null,
       h("h1", null, "Suggested moves"),
+      goalBanner(),
       h("p", { class: "sub" }, "Ranked actions built from valuation, volatility, income and your portfolio. ",
         h("b", null, "Keep cash"), " and ", h("b", null, "Do nothing"), " always compete; they win when nothing else has an edge."),
       h("div", { class: "toolbar" }, h("div", { class: "chips" }, kinds.map(k =>
@@ -166,6 +167,20 @@
         h("span", null, "Sizes are generic until you add your holdings. "), h("a", { href: "#/portfolio" }, "Set up your portfolio →")) : null,
       h("div", { class: "moves" }, list.map((m, i) => moveCard(m, S.moves.indexOf(m), false))),
       h("p", { class: "fine" }, "Conviction is a 0–100 heuristic from the signals, not a probability. Sizes are computed independently, so don't stack every buy on the same cash. Not investment advice."));
+  }
+
+  const GOAL_NAMES = { income: "Maximum income", growth: "Growth", btc: "Accumulate bitcoin exposure", balanced: "Balanced" };
+  function goalBanner() {
+    const G = S.goals || {};
+    const edit = h("a", { href: "#/portfolio", onclick: () => setTimeout(() => document.querySelector("#edit-holdings")?.click(), 400) }, G.objective ? "Edit goals" : "Set your goals");
+    if (!G.objective) return h("div", { class: "notice", style: "margin:0 0 14px" }, "◎ ",
+      h("span", null, "Tell the app what you're optimizing for (e.g. maximum income) and the moves re-rank around it. "), edit,
+      h("span", null, " · or "), h("a", { href: "#", onclick: e => { e.preventDefault(); window.AIPanel?.open(true); window.AIPanel?.ask("Help me set my investment goals for this portfolio."); } }, "tell the analyst"));
+    return h("div", { class: "goal-banner" }, h("span", { class: "muted small" }, "Optimizing for"),
+      h("b", null, GOAL_NAMES[G.objective] || G.objective),
+      G.income_target_monthly ? h("span", { class: "pill" }, `${usd(G.income_target_monthly)}/mo target`) : null,
+      G.risk ? h("span", { class: "pill" }, `${G.risk} risk`) : null,
+      G.notes ? h("span", { class: "muted small trunc-line", title: G.notes }, "“" + G.notes + "”") : null, edit);
   }
 
   // ---------- overview ----------
@@ -396,7 +411,7 @@
       return root;
     }
     const nEra = P.holdings.filter(x => x.source === "era").length;
-    root.append(h("div", { class: "toolbar" }, h("button", { class: "primary small", type: "button", onclick: () => openEditor(root) }, "Edit holdings"),
+    root.append(h("div", { class: "toolbar" }, h("button", { class: "primary small", type: "button", id: "edit-holdings", onclick: () => openEditor(root) }, "Edit holdings & goals"),
       nEra ? h("span", { class: "muted small" }, `${nEra} position${nEra > 1 ? "s come" : " comes"} from your brokerage via Era (tagged Era) and update on their own; they aren't edited here.`) : null,
       S.era?.has_key ? h("span", { class: "muted small" }, S.era.last_push ? `Shared to Era ${new Date(S.era.last_push).toLocaleString()}` : "Not yet shared to Era") : null));
     const tt = P.totals;
@@ -404,7 +419,8 @@
       tile("Net asset value", usd(P.nav), h("span", null, h("span", { class: cls(tt.day_pnl) }, (tt.day_pnl > 0 ? "+" : "") + usd(tt.day_pnl)), h("span", { class: "muted" }, " today"))),
       tile("Unrealized P&L", h("span", { class: cls(tt.pnl) }, usd(tt.pnl)), h("span", { class: "muted" }, tt.cost ? `${spct(tt.pnl / tt.cost)} on ${usd(tt.cost)} cost` : "Add cost basis to see P&L")),
       tile("BTC exposure", ok(P.btc_equiv_coins) ? P.btc_equiv_coins.toFixed(3) + " ₿" : "—", h("span", { class: "muted" }, `${num(P.btc_equiv_usd / P.nav)}× NAV beta-adjusted`)),
-      tile("Dividend income", usd(P.annual_income) + "/yr", h("span", { class: "muted" }, pct(P.annual_income / P.nav) + " of NAV")),
+      tile("Dividend income", usd(P.annual_income / 12) + "/mo", h("span", { class: "muted" },
+        S.goals?.income_target_monthly ? `${pct(P.annual_income / 12 / S.goals.income_target_monthly, 0)} of your ${usd(S.goals.income_target_monthly)}/mo target` : `${usd(P.annual_income)}/yr · ${pct(P.annual_income / P.nav)} of NAV`)),
       tile("Cash", usd(P.cash), h("span", { class: "muted" }, pct(P.cash / P.nav, 0) + " of NAV")),
       tile("Theta", usd(tt.theta_usd) + "/day", h("span", { class: "muted" }, `Vega ${usd(tt.vega_usd)} per vol pt`))));
 
@@ -617,6 +633,18 @@
     [qa.sym, qa.qty, qa.cost].forEach(i => i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); quickAdd(); } }));
 
     const tg = pf.targets || {}, lim = pf.limits || {};
+    const G = pf.goals || {};
+    const gObj = h("select", null, [["", "Not set"], ["income", "Maximum income"], ["growth", "Growth"], ["btc", "Accumulate bitcoin exposure"], ["balanced", "Balanced"]]
+      .map(([v, l]) => h("option", { value: v, selected: (G.objective || "") === v }, l)));
+    const gInc = h("input", { type: "number", step: "any", min: 0, value: G.income_target_monthly ?? "", placeholder: "e.g. 5000" });
+    const gRisk = h("select", null, [["", "Not set"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]]
+      .map(([v, l]) => h("option", { value: v, selected: (G.risk || "") === v }, l)));
+    const gNotes = h("textarea", { rows: 2, placeholder: "Anything else, in your words: e.g. \"Live off the dividends, keep 6 months cash, don't sell my BTC\"", style: "width:100%;resize:vertical;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:8px;font:inherit;color:inherit" }, G.notes || "");
+    const goalsBox = h("div", { class: "goals-box" },
+      h("h2", { style: "margin:0 0 4px" }, "Your goals"),
+      h("p", { class: "muted small", style: "margin:0 0 10px" }, "These steer the suggested moves and the AI analyst. You can also just tell the analyst your goals in the chat."),
+      h("div", { class: "form-grid" }, h("label", null, "Main goal", gObj), h("label", null, "Monthly income target ($)", gInc), h("label", null, "Risk tolerance", gRisk)),
+      h("label", { style: "display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--text-2);margin-top:10px" }, "Notes", gNotes));
     const tIn = k => h("input", { type: "number", step: "any", value: tg[k] != null ? +(tg[k] * 100).toFixed(1) : "", "data-t": k, placeholder: "%" });
     const lIn = (k, scale = 1) => h("input", { type: "number", step: "any", value: lim[k] != null ? +(lim[k] * scale).toFixed(2) : "", "data-l": k, "data-s": scale });
     const msg = h("span", { class: "muted small" });
@@ -633,7 +661,8 @@
       editor.querySelectorAll("[data-l]").forEach(i => { if (i.value !== "") limits[i.dataset.l] = +i.value / +i.dataset.s; });
       try {
         await api("/api/portfolio", { method: "PUT", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ portfolio: { cash: +cash.value || 0, positions, targets, limits } }) });
+          body: JSON.stringify({ portfolio: { cash: +cash.value || 0, positions, targets, limits,
+            goals: { objective: gObj.value, income_target_monthly: gInc.value, risk: gRisk.value, notes: gNotes.value.trim() } } }) });
         msg.className = "muted small"; msg.textContent = "Saved. Recalculating…" + (S.era?.has_key && S.era?.enabled ? " Updating Era in the background." : "");
         await load(false);
         location.hash = "#/portfolio"; route();
@@ -643,6 +672,7 @@
     const editor = card(D.exists ? "Edit holdings" : "Add your holdings",
       D.example ? "Pre-filled with an example: replace it with yours" : "Prices update live as you type",
       datalist,
+      goalsBox,
       h("div", { class: "quickadd" }, h("b", null, "Quick add"), qa.sym, qa.qty, qa.cost,
         h("button", { class: "primary small", type: "button", onclick: quickAdd }, "+ Add"), qa.preview),
       h("div", { class: "tbl-wrap" }, h("table", { class: "edit-table" },

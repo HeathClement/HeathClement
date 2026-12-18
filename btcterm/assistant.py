@@ -148,6 +148,15 @@ TOOL_DEFS = [
     {"name": "get_term_structure",
      "description": "ATM implied vol, expected move and skew for each expiry of an underlying.",
      "input_schema": _obj({"symbol": {"type": "string"}}, ["symbol"])},
+    {"name": "update_goals",
+     "description": "Save the person's investment goals when they tell you them (or ask you to change them). "
+                    "These steer the terminal's suggested moves. Only call this for goals the person actually stated.",
+     "input_schema": _obj({
+         "objective": {"type": "string", "enum": ["income", "growth", "btc", "balanced"],
+                       "description": "income = maximize income; growth; btc = accumulate bitcoin exposure; balanced"},
+         "income_target_monthly": {"type": "number", "description": "Monthly income goal in USD"},
+         "risk": {"type": "string", "enum": ["low", "medium", "high"]},
+         "notes": {"type": "string", "description": "Other goals or constraints in the person's words"}})},
     {"name": "era_query",
      "description": "Read the person's Era data (banks, cards, cash flow, spending, transactions, recurring "
                     "charges, holdings). Read-only. Pass an Era tool name and its arguments, e.g. "
@@ -174,6 +183,7 @@ TOOL_LABELS = {
     "get_portfolio": "Looking at your portfolio", "run_scenario": "Running scenarios",
     "get_option_chain": "Pulling the option chain", "screen_premium": "Screening option premium",
     "get_term_structure": "Checking the vol term structure", "era_query": "Reading Era",
+    "update_goals": "Saving your goals",
 }
 
 
@@ -201,8 +211,8 @@ class Toolbox:
     """Executes tools against the running app. `ctx` is a callable returning
     the app's latest computed state (snapshot, report, moves, ...)."""
 
-    def __init__(self, ctx: Callable[[], dict], provider, cfg):
-        self.ctx, self.p, self.cfg = ctx, provider, cfg
+    def __init__(self, ctx: Callable[[], dict], provider, cfg, save_goals: Callable[[dict], dict] | None = None):
+        self.ctx, self.p, self.cfg, self.save_goals = ctx, provider, cfg, save_goals
 
     def run(self, name: str, args: dict) -> Any:
         from . import options as O
@@ -270,6 +280,11 @@ class Toolbox:
             return {"symbol": sym, "spot": spot, "rows": sc[cols].head(20)}
         if name == "get_term_structure":
             return O.term_structure(self.p, args["symbol"].upper(), self.cfg.risk_free, 12)
+        if name == "update_goals":
+            if not self.save_goals:
+                return {"error": "Goals can't be saved here."}
+            return {"saved": self.save_goals(args),
+                    "note": "Saved. The suggested moves now follow these goals; tell the person what changed."}
         if name == "era_query":
             tool = args["tool"]
             if tool not in ERA_READ_TOOLS:
@@ -308,12 +323,30 @@ def _trim(result: Any, limit: int = 60000) -> str:
     return s if len(s) <= limit else s[:limit] + '..."[truncated]"'
 
 
-def chat_stream(client, toolbox: Toolbox, history: list, user_text: str, page: str = "") -> Iterator[dict]:
+GOAL_TEXT = {"income": "maximize income", "growth": "growth", "btc": "accumulate bitcoin exposure", "balanced": "balanced"}
+
+
+def goals_note(goals: dict) -> str:
+    if not goals:
+        return ("No goals saved yet. If they come up, ask the person about their goals "
+                "(income, growth, BTC accumulation; monthly income target) and save them with update_goals.")
+    parts = [f"objective: {GOAL_TEXT.get(goals.get('objective'), goals.get('objective'))}"] if goals.get("objective") else []
+    if goals.get("income_target_monthly"):
+        parts.append(f"income target ${goals['income_target_monthly']:,.0f}/month")
+    if goals.get("risk"):
+        parts.append(f"risk tolerance: {goals['risk']}")
+    if goals.get("notes"):
+        parts.append(f"notes: {goals['notes']}")
+    return "The person's saved goals: " + "; ".join(parts) + ". Optimize your recommendations for these."
+
+
+def chat_stream(client, toolbox: Toolbox, history: list, user_text: str, page: str = "",
+                goals: dict | None = None) -> Iterator[dict]:
     """Run one user turn. Yields UI events: {"type": "text"|"tool"|"tool_done"|"thinking"|"done"|"error", ...}.
     `history` is appended in place, exactly as the API returned it (thinking blocks included)."""
     import anthropic
 
-    note = f"\n\n(The person is looking at the {page} page.)" if page else ""
+    note = "\n\n(" + (f"The person is looking at the {page} page. " if page else "") + goals_note(goals or {}) + ")"
     start = len(history)
     history.append({"role": "user", "content": user_text + note})
     json_retries = 0

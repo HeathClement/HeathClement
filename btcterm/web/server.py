@@ -126,6 +126,24 @@ def _history_payload(snap: Snapshot, syms=("BTC", "MSTR", "ASST")) -> dict:
             "raw": {s: clean(df[s].round(4).tolist()) for s in df.columns}}
 
 
+GOAL_KEYS = {"objective": str, "income_target_monthly": float, "notes": str, "risk": str}
+
+
+def clean_goals(g) -> dict:
+    out = {}
+    for k, typ in GOAL_KEYS.items():
+        v = (g or {}).get(k)
+        if v in (None, ""):
+            continue
+        try:
+            out[k] = typ(v)
+        except (TypeError, ValueError):
+            continue
+    if out.get("objective") not in (None, "income", "growth", "btc", "balanced"):
+        out.pop("objective")
+    return out
+
+
 def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: str = "portfolio.yaml") -> FastAPI:
     st = State(cfg_path, demo, portfolio_path)
     app = FastAPI(title="btcterm", docs_url=None, redoc_url=None)
@@ -226,6 +244,7 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
             "history": _history_payload(snap),
             "portfolio": port,
             "has_portfolio_file": st.portfolio_path.exists(),
+            "goals": (c["pf"] or {}).get("goals") or {},
             "options_underlyings": st.cfg.options_underlyings,
             "era": era_payload(c),
         }))
@@ -235,6 +254,23 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
         """Stop the background server (used by the app window's Quit button)."""
         threading.Timer(0.3, lambda: os._exit(0)).start()
         return {"ok": True}
+
+    @app.get("/api/version")
+    def version():
+        from .. import __version__
+        return {"app": "btcterm", "version": __version__}
+
+    def save_goals(update: dict) -> dict:
+        """Merge goal fields into portfolio.yaml (used by the editor and the AI's update_goals tool)."""
+        pf = st.portfolio() or {"cash": 0.0, "positions": []}
+        goals = clean_goals({**(pf.get("goals") or {}), **update})
+        pf["goals"] = goals
+        st.portfolio_path.write_text("# Saved by the btcterm app\n" + yaml.safe_dump(pf, sort_keys=False))
+        return goals
+
+    @app.put("/api/goals")
+    def put_goals(body: dict = Body(...)):
+        return {"ok": True, "goals": save_goals(body)}
 
     # ---- AI assistant ------------------------------------------------------
     convos = AI.Conversations()
@@ -257,7 +293,7 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
         if not text:
             raise HTTPException(400, "Empty message")
         cid, history, lock = convos.get(body.get("conversation_id"))
-        toolbox = AI.Toolbox(lambda: compute(), st.p, st.cfg)
+        toolbox = AI.Toolbox(lambda: compute(), st.p, st.cfg, save_goals=save_goals)
 
         def events():
             yield "data: " + json.dumps({"type": "start", "conversation_id": cid}) + "\n\n"
@@ -270,7 +306,8 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
                 except Exception as e:
                     yield "data: " + json.dumps({"type": "error", "message": f"AI isn't set up: {e}"}) + "\n\n"
                     return
-                for ev in AI.chat_stream(client, toolbox, history, text, str(body.get("page") or "")):
+                goals = (st.portfolio() or {}).get("goals") or {}
+                for ev in AI.chat_stream(client, toolbox, history, text, str(body.get("page") or ""), goals):
                     yield "data: " + json.dumps(ev, default=str) + "\n\n"
             except Exception as e:  # never leave the browser hanging
                 yield "data: " + json.dumps({"type": "error", "message": str(e)[:500]}) + "\n\n"
@@ -446,6 +483,9 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
                 row.update(type=p["type"], strike=float(p["strike"]), expiry=str(p["expiry"]))
             positions.append(row)
         out = {"cash": float(pf.get("cash") or 0), "positions": positions}
+        g = clean_goals(pf.get("goals"))
+        if g:
+            out["goals"] = g
         for k in ("targets", "limits"):
             vals = {str(a): float(b) for a, b in (pf.get(k) or {}).items() if b not in (None, "")}
             if vals:
@@ -529,12 +569,37 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
     return app
 
 
-def _already_running(url: str) -> bool:
+def _probe(url: str) -> str:
+    """'same' = this version is already serving; 'other' = something else holds the port; 'free'."""
+    import requests
+
+    from .. import __version__
+    try:
+        r = requests.get(url + "api/version", timeout=1.5)
+        if r.ok and r.json().get("version") == __version__:
+            return "same"
+        return "other"
+    except requests.RequestException:
+        pass
+    import socket
+    host, port = url.split("//")[1].rstrip("/").split(":")
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return "other" if s.connect_ex((host, int(port))) == 0 else "free"
+
+
+def _take_over(url: str) -> bool:
+    """Ask an older btcterm on this port to quit so the new version can start."""
     import requests
     try:
-        return requests.get(url + "api/ai", timeout=1.5).ok
+        requests.post(url + "api/quit", timeout=1.5)
     except requests.RequestException:
         return False
+    for _ in range(20):
+        time.sleep(0.25)
+        if _probe(url) == "free":
+            return True
+    return False
 
 
 def run(cfg_path=None, demo=False, portfolio_path="portfolio.yaml", host="127.0.0.1", port=8765,
@@ -546,11 +611,23 @@ def run(cfg_path=None, demo=False, portfolio_path="portfolio.yaml", host="127.0.
     from ..desktop import open_window
 
     url = f"http://{host}:{port}/"
-    show = (lambda: open_window(url)) if window else (lambda: webbrowser.open(url))
-    if _already_running(url):  # second launch from the taskbar: just show the window
+    state = _probe(url)
+    if state == "same":  # second launch from the taskbar: just show the window
         if open_browser:
-            show()
+            if window:
+                open_window(url)
+            else:
+                webbrowser.open(url)
         return
+    if state == "other" and not _take_over(url):
+        # an old version that can't be asked to quit: run on the next free port instead
+        for p in range(port + 1, port + 20):
+            url = f"http://{host}:{p}/"
+            if _probe(url) == "free":
+                port = p
+                break
+        print(f"Port in use by an older copy; starting on {url}. Close the old one (Task Manager → Python) when you can.")
+    show = (lambda: open_window(url)) if window else (lambda: webbrowser.open(url))
     if sys.stdout is None or sys.stderr is None:  # started without a console (pythonw / shortcut)
         log = E.HOME / "app.log"
         log.parent.mkdir(parents=True, exist_ok=True)
