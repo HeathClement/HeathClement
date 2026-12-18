@@ -46,6 +46,8 @@ def main(argv: list[str] | None = None) -> int:
     a_app.add_argument("--no-browser", action="store_true")
     a_app.add_argument("--window", action="store_true", help="open as a standalone app window (Edge/Chrome)")
     sub.add_parser("install-shortcut", help="Windows: add BTC Treasury Desk to the Start menu and desktop")
+    sub.add_parser("update", help="download and install the latest version from GitHub")
+    sub.add_parser("version", help="show the installed version")
     sub.add_parser("tui", help="keyboard-driven terminal UI")
     sub.add_parser("dash", help="one-shot dashboard")
     sub.add_parser("quotes", help="prices, returns, vol, beta")
@@ -86,6 +88,18 @@ def main(argv: list[str] | None = None) -> int:
         from .web.server import run as run_app
         run_app(a.config, a.demo, getattr(a, "portfolio", "portfolio.yaml"), port=getattr(a, "port", 8765),
                 open_browser=not getattr(a, "no_browser", False), window=getattr(a, "window", False))
+        return 0
+    if cmd in ("update", "version"):
+        from . import updater
+        c = updater.check()
+        console.print(f"Installed: {c['current']}   Latest: {c.get('latest') or '?'}   Folder: {updater.ROOT}")
+        if cmd == "version":
+            return 0
+        if not c.get("available"):
+            console.print("Already up to date." if c.get("latest") else c.get("error", ""))
+            return 0
+        res = updater.apply(log=lambda m: console.print(f"[dim]{m}[/]"))
+        console.print(f"[green]Updated to {res['version']}.[/] Open the app again; it replaces the old running copy itself.")
         return 0
     if cmd == "install-shortcut":
         from .desktop import install_shortcut

@@ -737,6 +737,7 @@
       } catch (e) { msg.textContent = "Error: " + e.message; }
     };
     root.append(h("div", { class: "stack" },
+      await updateCard(),
       await aiSettingsCard(),
       await eraSettingsCard(),
       card("General", D.path, h("div", { class: "form-grid" }, h("label", null, "Risk-free rate (%)", rf), h("label", null, "BTC options source", src))),
@@ -762,6 +763,47 @@
       (E.warnings || []).slice(0, 2).map(w => h("p", { class: "small", style: "margin:10px 0 0;color:var(--text-2)" }, "⚠ " + w)),
       E.holdings_note ? h("p", { class: "muted small", style: "margin:10px 0 0" }, E.holdings_note) : null,
       E.error ? h("p", { class: "neg small", style: "margin:10px 0 0" }, E.error) : null);
+  }
+
+  async function updateCard() {
+    const msg = h("span", { class: "muted small" }, "Checking for updates…");
+    const btn = h("button", { class: "primary", type: "button", disabled: true }, "Update now");
+    const box = card("App updates", null, h("div", { class: "row-actions", style: "margin-top:0" }, btn, msg));
+    api("/api/update/check").then(c => {
+      if (c.error) { msg.textContent = `You're on ${c.current}. ${c.error}`; return; }
+      if (c.available) { msg.textContent = `Version ${c.latest} is available (you have ${c.current}).`; btn.disabled = !c.can_update; }
+      else msg.textContent = `You're on the latest version (${c.current}).`;
+    }).catch(e => { msg.textContent = e.message; });
+    btn.onclick = () => runUpdate(btn, msg);
+    return box;
+  }
+
+  async function runUpdate(btn, msg) {
+    btn.disabled = true;
+    msg.className = "muted small"; msg.textContent = "Downloading and installing… (about a minute)";
+    try {
+      const r = await api("/api/update/apply", { method: "POST" });
+      msg.textContent = `Installed ${r.version}. Restarting…`;
+      for (let i = 0; i < 60; i++) {
+        await new Promise(res => setTimeout(res, 1000));
+        try { const v = await (await fetch("/api/version", { cache: "no-store" })).json(); if (v.version === r.version) { location.reload(); return; } } catch (_) { }
+      }
+      msg.textContent = "Installed. Close the app and open it again from the taskbar.";
+    } catch (e) { msg.className = "neg small"; msg.textContent = e.message; btn.disabled = false; }
+  }
+
+  async function checkUpdateBanner() {
+    if (sessionStorage.getItem("btcterm-upd-checked")) return;
+    sessionStorage.setItem("btcterm-upd-checked", "1");
+    try {
+      const c = await api("/api/update/check");
+      if (!c.available || !c.can_update) return;
+      const btn = h("button", { class: "primary small", type: "button" }, "Update now");
+      const msg = h("span", null, `A new version (${c.latest}) is available.`);
+      const n = h("div", { class: "notice" }, "⬆ ", msg, btn);
+      btn.onclick = () => runUpdate(btn, msg);
+      $("#banner").prepend(n);
+    } catch (_) { }
   }
 
   async function aiSettingsCard() {
@@ -872,6 +914,8 @@
     $("#theme-toggle").textContent = t === "dark" ? "Light mode" : "Dark mode";
   }
   window.BTC = { get state() { return S; } };
+  setTimeout(checkUpdateBanner, 4000);
+  api("/api/version").then(v => { const f = document.querySelector(".sidebar-foot .fine"); if (f) f.textContent = `v${v.version} · Analytics only, not investment advice.`; }).catch(() => { });
   setTheme(localStorage.getItem("btcterm-theme") || "dark");
   $("#theme-toggle").addEventListener("click", () => { setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); route(); });
   $("#refresh").addEventListener("click", () => load(true));

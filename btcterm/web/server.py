@@ -249,6 +249,23 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
             "era": era_payload(c),
         }))
 
+    @app.get("/api/update/check")
+    def update_check():
+        from .. import updater
+        return updater.check()
+
+    @app.post("/api/update/apply")
+    def update_apply():
+        from .. import updater
+        try:
+            res = updater.apply(log=lambda m: None)
+        except Exception as e:
+            raise HTTPException(500, f"Update failed (your current version is untouched): {e}")
+        argv = (["--demo"] if st.demo else []) + (["--config", str(Path(st.cfg_path).resolve())] if st.cfg_path else []) \
+            + ["app", "--no-browser", "--portfolio", str(st.portfolio_path.resolve())]
+        updater.restart_app(argv)  # the new copy asks this one to quit, then takes over
+        return {"ok": True, **res}
+
     @app.post("/api/quit")
     def quit_app():
         """Stop the background server (used by the app window's Quit button)."""
