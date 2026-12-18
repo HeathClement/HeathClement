@@ -193,6 +193,11 @@ def scan(snap: Snapshot, hist: dict[str, pd.Series], cfg: Config) -> list[Signal
     for s, v in snap.vol.items():
         t = snap.tech.get(s)
         sm = v.summary
+        if sm.quoted_share < 0.3:
+            add(s, "data", 0, f"{s} options: no live quotes (market closed?)",
+                "Bids and asks are empty, so implied vol comes from last trades, which can be hours or days old. "
+                "Volatility signals are paused until the market reopens.")
+            continue
         if t and sm.atm_iv == sm.atm_iv and t.rv20 == t.rv20:
             vrp = sm.atm_iv - t.rv20
             if vrp > 0.15:

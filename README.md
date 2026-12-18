@@ -52,6 +52,18 @@ Conviction is a heuristic for ranking, not a probability. Sizes are computed ind
 The terminal views are still there: `btcterm tui`, `btcterm dash`, `btcterm scan`,
 `btcterm chain MSTR`, `btcterm screen MSTR`, `btcterm portfolio --scenario`. See `btcterm -h`.
 
+## ✦ AI analyst
+
+Click **✦ Ask AI** (or press `/`) on any page to open a chat panel. The analyst runs on Claude and
+looks things up before answering: live prices, mNAV, preferred yields, option chains and the premium
+screener, your portfolio and scenarios, the suggested moves, and, if Era is linked, your bank accounts,
+cash flow, spending and recurring charges. It only reads; it can't trade or change anything. Each
+suggested move also has an **Ask the analyst about this** button.
+
+**Set up:** run `ant auth login` once on your computer, or paste an Anthropic API key on
+**Settings → AI analyst**. Usage is billed to your Anthropic API account, separately from a
+Claude.ai subscription.
+
 ## Era link (bank cash, cash flow, brokerage holdings)
 
 The app connects to [Era](https://era.app), the service behind the Era Context connector, in both directions:

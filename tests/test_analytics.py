@@ -148,3 +148,20 @@ def test_portfolio_and_scenarios(snap, cfg, prov):
     assert abs(flat) < rep.nav * 0.001
     # long-biased book loses when BTC falls
     assert g[g["btc_move"] == -0.3]["pnl"].iloc[0] < 0 < g[g["btc_move"] == 0.3]["pnl"].iloc[0]
+
+
+def test_after_hours_chain_uses_last_trades(prov, cfg):
+    """Yahoo after hours: bid = ask = 0 and placeholder IVs. IV must come from the last
+    trade, the screener must still work (flagged), and vol signals must pause."""
+    exp = pick_expiry(prov.expirations("MSTR"), 30, TODAY)
+    spot = prov.option_spot("MSTR")
+    raw = prov.chain("MSTR", exp).copy()
+    raw["bid"] = 0.0
+    raw["ask"] = 0.0
+    raw["iv"] = 0.02  # junk
+    df = O.enrich_chain(raw, spot, exp, cfg.risk_free, TODAY)
+    s = O.summarize_chain(df, spot, exp, cfg.risk_free, today=TODAY)
+    assert s.quoted_share == 0
+    assert 0.5 < s.atm_iv < 1.5  # recomputed from last trades, not the 2% placeholder
+    sc = O.premium_screen(df, spot)
+    assert not sc.empty and (sc["price_basis"] == "last trade").all()

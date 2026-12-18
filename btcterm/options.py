@@ -95,10 +95,14 @@ def enrich_chain(chain: pd.DataFrame, spot: float, expiry: str, r: float, today:
     T = year_frac(expiry, today)
     df["dte"] = int(round(T * 365))
     bid, ask, last = df["bid"].fillna(0), df["ask"].fillna(0), df["last"].fillna(0)
-    df["mid"] = np.where((bid > 0) & (ask > 0), (bid + ask) / 2, np.where(ask > 0, ask / 2 + bid / 2, last))
+    # Outside market hours Yahoo reports bid = ask = 0 and placeholder IVs. Fall back to the
+    # last trade and recompute IV from it, and record which basis each row uses.
+    quoted = (bid > 0) & (ask > 0)
+    df["quoted"] = quoted
+    df["mid"] = np.where(quoted, (bid + ask) / 2, np.where(last > 0, last, np.nan))
     ivs = []
     for row in df.itertuples():
-        iv = row.iv if isinstance(row.iv, float) and 0.01 < row.iv < 8 else float("nan")
+        iv = row.iv if row.quoted and isinstance(row.iv, float) and 0.03 < row.iv < 5 else float("nan")
         if math.isnan(iv):
             iv = implied_vol(row.mid, spot, row.strike, T, r, row.type)
         ivs.append(iv)
@@ -130,6 +134,7 @@ class ChainSummary:
     gamma_flip: float             # spot level where net GEX changes sign (NaN if none in range)
     total_oi: float
     total_volume: float
+    quoted_share: float = 1.0     # share of contracts with a live bid and ask (low = market closed)
 
 
 def _interp_at_delta(side: pd.DataFrame, target: float) -> float:
@@ -230,6 +235,7 @@ def summarize_chain(df: pd.DataFrame, spot: float, expiry: str, r: float, mult: 
         gamma_flip=flip,
         total_oi=float(oi_c + oi_p),
         total_volume=float(v_c + v_p),
+        quoted_share=float(df["quoted"].mean()) if "quoted" in df and len(df) else 1.0,
     )
 
 
@@ -262,15 +268,18 @@ def premium_screen(df: pd.DataFrame, spot: float, min_delta=0.10, max_delta=0.35
     """Cash-secured puts and covered calls ranked by annualized premium yield.
 
     Put yield = premium / strike (cash secured); call yield = premium / spot."""
-    d = df[df["otm"] & (df["delta"].abs().between(min_delta, max_delta)) & (df["bid"] > 0)]
+    # premium you'd collect: the bid when the market is quoting, else the last trade (flagged)
+    df = df.copy()
+    df["premium"] = np.where(df["bid"] > 0, df["bid"], df["last"])
+    df["price_basis"] = np.where(df["bid"] > 0, "bid", "last trade")
+    d = df[df["otm"] & (df["delta"].abs().between(min_delta, max_delta)) & (df["premium"] > 0)]
     # very short-dated options annualize to absurd yields; skip them by default
     d = d[(d["open_interest"].fillna(0) >= min_oi) & (d["dte"] >= min_dte)].copy()
     if d.empty:
         return d
-    prem = d["bid"]  # be conservative: assume you get filled at the bid
+    prem = d["premium"]
     base = np.where(d["type"] == "put", d["strike"], spot)
     d["strategy"] = np.where(d["type"] == "put", "cash-secured put", "covered call")
-    d["premium"] = prem
     d["period_yield"] = prem / base
     d["ann_yield"] = d["period_yield"] * 365 / d["dte"].clip(lower=1)
     d["breakeven"] = np.where(d["type"] == "put", d["strike"] - prem, spot - prem)

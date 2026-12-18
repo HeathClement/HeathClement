@@ -35,6 +35,7 @@
       <header class="topbar">
         <div class="ticker" id="ticker"></div>
         <div class="topbar-right">
+          <button class="ghost small ai-toggle" id="ai-toggle" type="button" aria-controls="ai-panel" aria-expanded="false">✦ Ask AI</button>
           <span class="pill" id="source-pill">—</span>
           <span class="muted small" id="asof"></span>
           <button class="primary small" id="refresh" type="button">↻ Refresh</button>
@@ -44,8 +45,23 @@
       <main id="page" class="page" aria-live="polite"></main>
     </div>
   </div>
+  <aside id="ai-panel" class="ai-panel" aria-label="AI assistant" hidden>
+    <header class="ai-head">
+      <div><b>✦ Analyst</b><div class="muted small" id="ai-sub">Market, portfolio and Era, in one place</div></div>
+      <div class="ai-head-actions">
+        <button class="ghost small" id="ai-new" type="button" title="Start a new conversation">New chat</button>
+        <button class="ghost small" id="ai-close" type="button" aria-label="Close">✕</button>
+      </div>
+    </header>
+    <div class="ai-log" id="ai-log" aria-live="polite"></div>
+    <form class="ai-input" id="ai-form">
+      <textarea id="ai-text" rows="2" placeholder="Ask about the market, your portfolio or your cash flow…" aria-label="Message"></textarea>
+      <button class="primary" type="submit" id="ai-send">Send</button>
+    </form>
+  </aside>
   <div id="tooltip" class="tooltip" role="status" hidden></div>
   <script src="/static/charts.js"></script>
   <script src="/static/app.js"></script>
+  <script src="/static/ai.js"></script>
 </body>
 </html>

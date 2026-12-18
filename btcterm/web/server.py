@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import json
 import math
 import threading
 import time
@@ -16,9 +17,10 @@ import numpy as np
 import pandas as pd
 import yaml
 from fastapi import Body, FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from .. import assistant as AI
 from .. import era as E
 from .. import options as O
 from ..config import USER_PATHS, Config, load_config
@@ -226,6 +228,55 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
             "era": era_payload(c),
         }))
 
+    # ---- AI assistant ------------------------------------------------------
+    convos = AI.Conversations()
+
+    @app.get("/api/ai")
+    def ai_status():
+        return {**AI.credentials_status(), "model": AI.MODEL}
+
+    @app.put("/api/ai")
+    def ai_save(body: dict = Body(...)):
+        if body.get("clear_key"):
+            AI.set_api_key(None)
+        elif body.get("api_key"):
+            AI.set_api_key(str(body["api_key"]))
+        return AI.credentials_status()
+
+    @app.post("/api/chat")
+    def chat(body: dict = Body(...)):
+        text = str(body.get("message") or "").strip()
+        if not text:
+            raise HTTPException(400, "Empty message")
+        cid, history, lock = convos.get(body.get("conversation_id"))
+        toolbox = AI.Toolbox(lambda: compute(), st.p, st.cfg)
+
+        def events():
+            yield "data: " + json.dumps({"type": "start", "conversation_id": cid}) + "\n\n"
+            if not lock.acquire(blocking=False):
+                yield "data: " + json.dumps({"type": "error", "message": "Still answering the previous message."}) + "\n\n"
+                return
+            try:
+                try:
+                    client = AI.make_client()
+                except Exception as e:
+                    yield "data: " + json.dumps({"type": "error", "message": f"AI isn't set up: {e}"}) + "\n\n"
+                    return
+                for ev in AI.chat_stream(client, toolbox, history, text, str(body.get("page") or "")):
+                    yield "data: " + json.dumps(ev, default=str) + "\n\n"
+            except Exception as e:  # never leave the browser hanging
+                yield "data: " + json.dumps({"type": "error", "message": str(e)[:500]}) + "\n\n"
+            finally:
+                lock.release()
+
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    @app.post("/api/chat/reset")
+    def chat_reset(body: dict = Body(...)):
+        convos.reset(str(body.get("conversation_id") or ""))
+        return {"ok": True}
+
     # ---- Era link ----------------------------------------------------------
     @app.get("/api/era")
     def era_status():
@@ -313,7 +364,7 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
         ch = ch[(ch["strike"] >= v.spot * (1 - width)) & (ch["strike"] <= v.spot * (1 + width))]
         cols = ["type", "strike", "bid", "ask", "mid", "last", "volume", "open_interest", "iv", "delta", "gamma",
                 "theta", "vega", "p_itm"]
-        sc_cols = ["strategy", "type", "expiry", "dte", "strike", "delta", "iv", "premium", "period_yield",
+        sc_cols = ["strategy", "type", "expiry", "dte", "strike", "delta", "iv", "premium", "price_basis", "period_yield",
                    "ann_yield", "breakeven", "cushion", "p_profit", "open_interest"]
         un_cols = ["expiry", "type", "strike", "volume", "open_interest", "vol_oi", "mid", "iv", "delta", "notional"]
         return JSONResponse(clean({

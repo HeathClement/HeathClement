@@ -142,7 +142,11 @@
         h("div", { class: "cols" },
           h("div", null, h("b", null, "Why"), h("ul", null, m.why.map(w => h("li", null, w)))),
           h("div", null, h("b", null, "Risks"), h("ul", null, m.risks.map(w => h("li", null, w))))),
-        m.invalidation ? h("div", { class: "inval" }, "Wrong move if: ", m.invalidation) : null));
+        m.invalidation ? h("div", { class: "inval" }, "Wrong move if: ", m.invalidation) : null,
+        h("button", { class: "ghost small", type: "button", style: "margin-top:10px",
+          onclick: () => window.AIPanel && (window.AIPanel.open(true), window.AIPanel.ask(
+            `Walk me through the suggested move "${m.title}" (conviction ${m.conviction}). Is it right for my portfolio and cash flow, how would I execute it, and what are the alternatives?`)) },
+          "✦ Ask the analyst about this")));
     }
     return h("article", { class: "move" + (compact ? " move-compact" : "") + (i === 0 ? " top" : "") },
       h("div", { class: "rank" }, String(i + 1)), h("div", null, ...body), meter);
@@ -314,6 +318,7 @@
     expSel.onchange = e => { ui.optExp = e.target.value; route(); };
 
     const sm = D.summary, rv = S.tech[ui.optSym]?.rv20;
+    const closed = ok(sm.quoted_share) && sm.quoted_share < 0.5;
     const tiles = h("div", { class: "tiles" },
       tile("Spot" + (D.proxy ? ` (${D.proxy})` : ""), px(D.spot), h("span", { class: "muted" }, `${sm.dte} days to ${D.expiry}`)),
       tile("ATM implied vol", pct(sm.atm_iv, 0), h("span", { class: "muted" }, `20-day realized ${pct(rv, 0)}`)),
@@ -360,12 +365,13 @@
         t === "put" ? "Cash-secured puts" : "Covered calls"))),
       scr.length ? table([
         { label: "Expiry", l: true, k: "expiry" }, { label: "DTE", k: "dte" }, { label: "Strike", f: r => px(r.strike) },
-        { label: "Δ", f: r => num(r.delta) }, { label: "IV", f: r => pct(r.iv, 0) }, { label: "Bid", f: r => px(r.premium) },
+        { label: "Δ", f: r => num(r.delta) }, { label: "IV", f: r => pct(r.iv, 0) },
+        { label: "Premium", f: r => r.price_basis === "bid" ? px(r.premium) : h("span", { title: "Last trade: no live bid" }, px(r.premium) + " ·last") },
         { label: "Yield", f: r => pct(r.period_yield, 2) }, { label: "Annualized", f: r => h("b", null, pct(r.ann_yield, 1)) },
         { label: "Breakeven", f: r => px(r.breakeven) }, { label: "Cushion", f: r => pct(r.cushion, 1) },
         { label: "P(keep premium)", f: r => pct(r.p_profit, 0) }, { label: "OI", f: r => num(r.open_interest, 0) },
       ], scr.slice(0, 15)) : h("p", { class: "muted" }, "Nothing passes the filters (delta 0.10–0.35, 5+ days, open interest ≥ 10)."),
-      h("p", { class: "fine" }, "Yield assumes a fill at the bid. Puts are cash-secured at the strike; calls are covered by stock at spot."));
+      h("p", { class: "fine" }, "Premium is the bid (what you'd likely get filled at), or the last trade, marked ·last, when the market is closed. Puts are cash-secured at the strike; calls are covered by stock at spot."));
 
     const unusual = card("Unusual activity", "Today's volume ≫ open interest", D.unusual.length ? table([
       { label: "Expiry", l: true, k: "expiry" }, { label: "Type", l: true, f: r => r.type },
@@ -374,7 +380,9 @@
       { label: "Δ", f: r => num(r.delta) }, { label: "Premium", f: r => usd(r.notional) },
     ], D.unusual.slice(0, 12)) : h("p", { class: "muted" }, "Nothing unusual."));
 
-    body.replaceWith(h("div", { class: "stack" }, tiles, h("div", { class: "grid g2" }, smile, term), screenCard, chain, unusual));
+    body.replaceWith(h("div", { class: "stack" },
+      closed ? h("div", { class: "notice" }, "⚠ ", h("span", null, `Only ${pct(sm.quoted_share, 0)} of these contracts have a live bid and ask, so the market is probably closed. Prices, implied vol and the screener use last trades, which can be stale; check them again when the market opens.`)) : null,
+      tiles, h("div", { class: "grid g2" }, smile, term), screenCard, chain, unusual));
   }
 
   // ---------- portfolio ----------
@@ -699,6 +707,7 @@
       } catch (e) { msg.textContent = "Error: " + e.message; }
     };
     root.append(h("div", { class: "stack" },
+      await aiSettingsCard(),
       await eraSettingsCard(),
       card("General", D.path, h("div", { class: "form-grid" }, h("label", null, "Risk-free rate (%)", rf), h("label", null, "BTC options source", src))),
       h("div", { class: "grid g2" }, cards),
@@ -723,6 +732,28 @@
       (E.warnings || []).slice(0, 2).map(w => h("p", { class: "small", style: "margin:10px 0 0;color:var(--text-2)" }, "⚠ " + w)),
       E.holdings_note ? h("p", { class: "muted small", style: "margin:10px 0 0" }, E.holdings_note) : null,
       E.error ? h("p", { class: "neg small", style: "margin:10px 0 0" }, E.error) : null);
+  }
+
+  async function aiSettingsCard() {
+    let D;
+    try { D = await api("/api/ai"); } catch (e) { return card("AI analyst", null, h("div", { class: "notice err" }, e.message)); }
+    const key = h("input", { type: "password", autocomplete: "off", style: "width:100%",
+      placeholder: D.source === "saved key" ? "Key saved. Paste a new one to replace" : "sk-ant-…  (optional if you've run ant auth login)" });
+    const msg = h("span", { class: "muted small" });
+    const put = async body => {
+      const r = await api("/api/ai", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      key.value = ""; msg.textContent = r.configured ? `Ready (${r.source}).` : "No credentials found.";
+    };
+    return card("AI analyst", D.configured ? `Ready · ${D.source}` : "Not set up",
+      h("p", { class: "muted small", style: "margin:0 0 12px" },
+        `The ✦ Ask AI panel runs on ${D.model} through the Anthropic API. It reads the market data, your portfolio, the suggested moves and (if linked) your Era accounts, and it can't trade or change anything. `,
+        "Usage is billed to your Anthropic API account, separate from a Claude.ai subscription. Easiest setup: run ", h("code", null, "ant auth login"),
+        " once on this computer. Or paste an API key from console.anthropic.com; it's stored only on this computer."),
+      h("div", { class: "form-grid", style: "grid-template-columns:1fr" }, h("label", null, "Anthropic API key", key)),
+      h("div", { class: "row-actions" },
+        h("button", { class: "primary", type: "button", onclick: () => key.value.trim() && put({ api_key: key.value.trim() }) }, "Save key"),
+        D.source === "saved key" ? h("button", { class: "ghost", type: "button", onclick: () => put({ clear_key: true }) }, "Remove key") : null,
+        h("button", { class: "ghost", type: "button", onclick: () => window.AIPanel && window.AIPanel.open(true) }, "Open the analyst"), msg));
   }
 
   async function eraSettingsCard() {
