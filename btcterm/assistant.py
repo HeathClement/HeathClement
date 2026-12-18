@@ -66,6 +66,31 @@ def make_client():
     return anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
 
 
+def test_connection() -> dict:
+    """One tiny request to check the credentials and billing actually work."""
+    import anthropic
+    try:
+        client = make_client()
+        client.messages.create(model=MODEL, max_tokens=16, output_config={"effort": "low"},
+                               messages=[{"role": "user", "content": "Reply with: ok"}])
+        return {"ok": True, "message": "Connected. The analyst is ready."}
+    except anthropic.AuthenticationError:
+        return {"ok": False, "message": "That key was rejected. Copy it again from console.anthropic.com → API keys (it starts with sk-ant-)."}
+    except anthropic.PermissionDeniedError as e:
+        return {"ok": False, "message": f"The key works but lacks access: {e.message}"}
+    except anthropic.BadRequestError as e:
+        msg = str(e.message)
+        if "credit" in msg.lower() or "billing" in msg.lower():
+            return {"ok": False, "message": "The key works, but the account has no credits. Add credits in console.anthropic.com → Billing."}
+        return {"ok": False, "message": f"API error: {msg}"}
+    except anthropic.APIConnectionError:
+        return {"ok": False, "message": "Couldn't reach api.anthropic.com. Check your internet connection."}
+    except anthropic.APIStatusError as e:
+        return {"ok": False, "message": f"API error {e.status_code}: {e.message}"}
+    except Exception as e:  # e.g. no credentials at all
+        return {"ok": False, "message": f"No credentials found: paste an API key. ({str(e)[:120]})"}
+
+
 def credentials_status() -> dict:
     import os
 
@@ -350,6 +375,7 @@ def chat_stream(client, toolbox: Toolbox, history: list, user_text: str, page: s
     start = len(history)
     history.append({"role": "user", "content": user_text + note})
     json_retries = 0
+    total = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
 
     def rollback():  # leave history as it was before this turn, so the next one is valid
         del history[start:]
@@ -406,6 +432,11 @@ def chat_stream(client, toolbox: Toolbox, history: list, user_text: str, page: s
             return
 
         history.append({"role": "assistant", "content": response.content})
+        u = response.usage
+        total["input"] += u.input_tokens or 0
+        total["output"] += u.output_tokens or 0
+        total["cache_read"] += getattr(u, "cache_read_input_tokens", 0) or 0
+        total["cache_write"] += getattr(u, "cache_creation_input_tokens", 0) or 0
 
         if response.stop_reason == "pause_turn":
             continue
@@ -415,9 +446,7 @@ def chat_stream(client, toolbox: Toolbox, history: list, user_text: str, page: s
             yield {"type": "error", "message": "The model declined this request."}
             return
         if not tool_uses:
-            yield {"type": "done", "usage": {"input": response.usage.input_tokens,
-                                             "output": response.usage.output_tokens,
-                                             "cache_read": getattr(response.usage, "cache_read_input_tokens", 0)}}
+            yield {"type": "done", "usage": total}
             return
         if response.stop_reason == "max_tokens":
             rollback()

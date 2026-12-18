@@ -783,6 +783,7 @@
       h("div", { class: "row-actions" },
         h("button", { class: "primary", type: "button", onclick: () => key.value.trim() && put({ api_key: key.value.trim() }) }, "Save key"),
         D.source === "saved key" ? h("button", { class: "ghost", type: "button", onclick: () => put({ clear_key: true }) }, "Remove key") : null,
+        h("button", { class: "ghost", type: "button", onclick: async () => { msg.textContent = "Testing…"; const t = await api("/api/ai/test", { method: "POST" }); msg.textContent = t.message; msg.className = t.ok ? "pos small" : "neg small"; } }, "Test"),
         h("button", { class: "ghost", type: "button", onclick: () => window.AIPanel && window.AIPanel.open(true) }, "Open the analyst"), msg));
   }
 
@@ -870,6 +871,7 @@
     localStorage.setItem("btcterm-theme", t);
     $("#theme-toggle").textContent = t === "dark" ? "Light mode" : "Dark mode";
   }
+  window.BTC = { get state() { return S; } };
   setTheme(localStorage.getItem("btcterm-theme") || "dark");
   $("#theme-toggle").addEventListener("click", () => { setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); route(); });
   $("#refresh").addEventListener("click", () => load(true));

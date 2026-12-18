@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 import yaml
 from fastapi import Body, FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .. import assistant as AI
@@ -286,6 +286,10 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
         elif body.get("api_key"):
             AI.set_api_key(str(body["api_key"]))
         return AI.credentials_status()
+
+    @app.post("/api/ai/test")
+    def ai_test():
+        return AI.test_connection()
 
     @app.post("/api/chat")
     def chat(body: dict = Body(...)):
@@ -562,9 +566,21 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
     # ---- static UI -------------------------------------------------------
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+    @app.middleware("http")
+    async def no_stale_assets(request, call_next):
+        # The app window (Edge/Chrome) otherwise keeps old CSS/JS after an update.
+        resp = await call_next(request)
+        if request.url.path.startswith("/static/"):
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
     @app.get("/")
     def index():
-        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
+        from .. import __version__
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        for f in ("app.css", "charts.js", "app.js", "ai.js"):  # cache-busting per version
+            html = html.replace(f"/static/{f}", f"/static/{f}?v={__version__}")
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
     return app
 

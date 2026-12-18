@@ -47,21 +47,24 @@
       <main id="page" class="page" aria-live="polite"></main>
     </div>
   </div>
-  <aside id="ai-panel" class="ai-panel" aria-label="AI assistant" hidden>
+  <aside id="ai-panel" class="ai-panel" aria-label="AI analyst" hidden>
     <header class="ai-head">
-      <div><b>✦ Analyst</b><div class="muted small" id="ai-sub">Market, portfolio and Era, in one place</div></div>
-      <div class="ai-head-actions">
-        <button class="ghost small" id="ai-new" type="button" title="Start a new conversation">New chat</button>
-        <button class="ghost small" id="ai-close" type="button" aria-label="Close">✕</button>
-      </div>
+      <div class="ai-avatar">✦</div>
+      <div class="ai-title"><b>Analyst</b><div class="ai-status" id="ai-status"><i></i><span>Checking…</span></div></div>
+      <button class="ai-icon-btn" id="ai-new" type="button" title="New conversation" aria-label="New conversation">⟲</button>
+      <button class="ai-icon-btn" id="ai-close" type="button" title="Close (Esc)" aria-label="Close">✕</button>
     </header>
+    <div class="ai-context" id="ai-context"></div>
     <div class="ai-log" id="ai-log" aria-live="polite"></div>
-    <form class="ai-input" id="ai-form">
-      <textarea id="ai-text" rows="2" placeholder="Ask about the market, your portfolio or your cash flow…" aria-label="Message"></textarea>
-      <button class="primary" type="submit" id="ai-send">Send</button>
+    <form class="ai-composer" id="ai-form">
+      <div class="ai-box">
+        <textarea id="ai-text" rows="1" placeholder="Ask about the market, your portfolio or your cash flow…" aria-label="Message"></textarea>
+        <button class="ai-send" type="submit" id="ai-send" aria-label="Send">↑</button>
+      </div>
+      <div class="ai-hint">Enter to send · Shift+Enter for a new line · Reads only, never trades</div>
     </form>
   </aside>
-  <button class="ai-fab" id="ai-fab" type="button" aria-controls="ai-panel">✦ Ask the analyst</button>
+  <button class="ai-fab" id="ai-fab" type="button" aria-controls="ai-panel"><span>✦</span> Ask the analyst</button>
   <div id="tooltip" class="tooltip" role="status" hidden></div>
   <script src="/static/charts.js"></script>
   <script src="/static/app.js"></script>
