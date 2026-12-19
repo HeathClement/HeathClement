@@ -416,3 +416,14 @@ body.ai-open .main { padding-right: min(460px, 100vw); }
 }
 .ai-fab:hover { filter: brightness(1.08); }
 body.ai-open .ai-fab { display: none; }
+.ai-history { border-bottom: 1px solid var(--border); max-height: 45vh; overflow-y: auto; background: var(--surface); }
+.ai-history[hidden] { display: none; }
+.ai-history .hd { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px 6px; font-size: 12px; color: var(--text-2); }
+.ai-hitem { display: flex; align-items: center; gap: 8px; padding: 8px 16px; cursor: pointer; border-top: 1px solid var(--grid); }
+.ai-hitem:hover { background: var(--hover); }
+.ai-hitem.cur { box-shadow: inset 3px 0 0 var(--accent); background: var(--hover); }
+.ai-hitem .t { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-hitem .d { font-size: 11px; color: var(--text-2); white-space: nowrap; }
+.ai-hitem .x { opacity: 0; }
+.ai-hitem:hover .x { opacity: 1; }
+.ai-divider { text-align: center; font-size: 11px; color: var(--text-2); }

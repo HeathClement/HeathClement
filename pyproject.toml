@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "btcterm"
-version = "0.5.0"
+version = "0.5.1"
 description = "Market analysis terminal for MSTR, BTC, the Strategy/Strive preferreds and their options chains"
 requires-python = ">=3.10"
 dependencies = [

@@ -290,7 +290,7 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
         return {"ok": True, "goals": save_goals(body)}
 
     # ---- AI assistant ------------------------------------------------------
-    convos = AI.Conversations()
+    chats = AI.ChatStore()
 
     @app.get("/api/ai")
     def ai_status():
@@ -313,7 +313,7 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
         text = str(body.get("message") or "").strip()
         if not text:
             raise HTTPException(400, "Empty message")
-        cid, history, lock = convos.get(body.get("conversation_id"))
+        cid, conv, lock = chats.get(body.get("conversation_id"))
         toolbox = AI.Toolbox(lambda: compute(), st.p, st.cfg, save_goals=save_goals)
 
         def events():
@@ -321,26 +321,58 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
             if not lock.acquire(blocking=False):
                 yield "data: " + json.dumps({"type": "error", "message": "Still answering the previous message."}) + "\n\n"
                 return
+            entry = {"role": "assistant", "text": "", "steps": [], "usage": None, "error": None, "at": time.time()}
             try:
+                if not conv["title"]:
+                    conv["title"] = text[:70] + ("…" if len(text) > 70 else "")
+                resumed_after = time.time() - conv["updated"] if conv["updated"] else 0
+                conv["transcript"].append({"role": "user", "text": text, "at": time.time()})
                 try:
                     client = AI.make_client()
                 except Exception as e:
-                    yield "data: " + json.dumps({"type": "error", "message": f"AI isn't set up: {e}"}) + "\n\n"
+                    entry["error"] = f"AI isn't set up: {e}"
+                    yield "data: " + json.dumps({"type": "error", "message": entry["error"]}) + "\n\n"
                     return
                 goals = (st.portfolio() or {}).get("goals") or {}
-                for ev in AI.chat_stream(client, toolbox, history, text, str(body.get("page") or ""), goals):
+                for ev in AI.chat_stream(client, toolbox, conv["messages"], text, str(body.get("page") or ""),
+                                         goals, resumed_after):
+                    if ev["type"] == "text":
+                        entry["text"] += ev["text"]
+                    elif ev["type"] == "tool":
+                        entry["steps"].append(ev["label"])
+                    elif ev["type"] == "done":
+                        entry["usage"] = ev.get("usage")
+                    elif ev["type"] == "error":
+                        entry["error"] = ev["message"]
                     yield "data: " + json.dumps(ev, default=str) + "\n\n"
             except Exception as e:  # never leave the browser hanging
-                yield "data: " + json.dumps({"type": "error", "message": str(e)[:500]}) + "\n\n"
+                entry["error"] = str(e)[:500]
+                yield "data: " + json.dumps({"type": "error", "message": entry["error"]}) + "\n\n"
             finally:
+                conv["transcript"].append(entry)
+                try:
+                    chats.save(conv)
+                except OSError:
+                    pass
                 lock.release()
 
         return StreamingResponse(events(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
-    @app.post("/api/chat/reset")
-    def chat_reset(body: dict = Body(...)):
-        convos.reset(str(body.get("conversation_id") or ""))
+    @app.get("/api/chats")
+    def chat_list():
+        return chats.list()
+
+    @app.get("/api/chats/{cid}")
+    def chat_get(cid: str):
+        t = chats.transcript(cid)
+        if t is None:
+            raise HTTPException(404, "No such conversation")
+        return t
+
+    @app.delete("/api/chats/{cid}")
+    def chat_delete(cid: str):
+        chats.delete(cid)
         return {"ok": True}
 
     # ---- Era link ----------------------------------------------------------

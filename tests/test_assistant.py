@@ -17,6 +17,7 @@ def _events(resp_text):
 
 
 def test_chat_runs_tools_reads_era_and_streams(tmp_path, monkeypatch):
+    monkeypatch.setattr(E, "HOME", tmp_path)
     monkeypatch.setattr(E, "SECRETS", tmp_path / "secrets.json")
     monkeypatch.setattr(E, "STATE", tmp_path / "state.json")
     monkeypatch.delenv("ERA_API_KEY", raising=False)
@@ -65,3 +66,39 @@ def test_invalid_tool_input_is_reported_not_run():
     assert AI._valid("screen_premium", {"symbol": "MSTR", "type": "nope"}).startswith("type must be")
     assert AI._valid("get_option_chain", {"symbol": "MSTR", "bogus": 1}) == "unknown field bogus"
     assert AI._valid("get_option_chain", {"symbol": "MSTR"}) is None
+
+
+def test_chats_persist_across_restarts(tmp_path, monkeypatch):
+    monkeypatch.setattr(E, "HOME", tmp_path)
+    monkeypatch.setattr(E, "SECRETS", tmp_path / "secrets.json")
+    monkeypatch.setattr(E, "STATE", tmp_path / "state.json")
+    monkeypatch.delenv("ERA_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path)
+    fake = fake_anthropic.make_app()
+    s1, api_url = _serve(fake)
+    monkeypatch.setattr(AI, "make_client", lambda: anthropic.Anthropic(api_key="test", base_url=api_url))
+    try:
+        from btcterm.web.server import create_app
+        pf = tmp_path / "pf.yaml"; pf.write_text(EXAMPLE)
+        c = TestClient(create_app(demo=True, portfolio_path=str(pf)))
+        cid = _events(c.post("/api/chat", json={"message": "How is my income?"}).text)[0]["conversation_id"]
+
+        # "restart": a brand-new app reading the same folder
+        c2 = TestClient(create_app(demo=True, portfolio_path=str(pf)))
+        lst = c2.get("/api/chats").json()
+        assert [x["id"] for x in lst] == [cid] and lst[0]["title"] == "How is my income?"
+        t = c2.get(f"/api/chats/{cid}").json()["transcript"]
+        assert [x["role"] for x in t] == ["user", "assistant"]
+        assert t[1]["text"].startswith("**Answer:**") and "Looking at your portfolio" in t[1]["steps"]
+        # continuing after the restart replays the saved API history (tool calls and results included)
+        r = c2.post("/api/chat", json={"message": "and next?", "conversation_id": cid})
+        assert _events(r.text)[-1]["type"] == "done"
+        roles = [m["role"] for m in fake.state.requests[-1]["body"]["messages"]]
+        assert roles[:5] == ["user", "assistant", "user", "assistant", "user"]
+        assert fake.state.requests[-1]["body"]["messages"][1]["content"][0]["type"] == "tool_use"
+        # delete, and path tricks are refused
+        assert c2.get("/api/chats/../../etc").status_code == 404
+        c2.delete(f"/api/chats/{cid}")
+        assert c2.get("/api/chats").json() == []
+    finally:
+        s1.should_exit = True

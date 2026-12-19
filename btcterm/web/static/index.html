@@ -51,9 +51,11 @@
     <header class="ai-head">
       <div class="ai-avatar">✦</div>
       <div class="ai-title"><b>Analyst</b><div class="ai-status" id="ai-status"><i></i><span>Checking…</span></div></div>
-      <button class="ai-icon-btn" id="ai-new" type="button" title="New conversation" aria-label="New conversation">⟲</button>
+      <button class="ai-icon-btn" id="ai-history" type="button" title="Past conversations" aria-label="Past conversations" aria-expanded="false">🕘</button>
+      <button class="ai-icon-btn" id="ai-new" type="button" title="New conversation" aria-label="New conversation">＋</button>
       <button class="ai-icon-btn" id="ai-close" type="button" title="Close (Esc)" aria-label="Close">✕</button>
     </header>
+    <div class="ai-history" id="ai-history-list" hidden></div>
     <div class="ai-context" id="ai-context"></div>
     <div class="ai-log" id="ai-log" aria-live="polite"></div>
     <form class="ai-composer" id="ai-form">

@@ -13,7 +13,9 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import os
 import threading
+import time
 import uuid
 from typing import Any, Callable, Iterator
 
@@ -326,21 +328,94 @@ class Toolbox:
 # Conversations and the streaming loop
 # ---------------------------------------------------------------------------
 
-class Conversations:
-    def __init__(self):
-        self._d: dict[str, list] = {}
+class ChatStore:
+    """Conversations saved as JSON in ~/.btcterm/chats/, so they survive restarts and updates.
+
+    Each file holds the exact API history (thinking blocks included, so a resumed
+    chat continues correctly) plus a display transcript for the panel."""
+
+    def __init__(self, folder: Path | None = None):
+        self.dir = folder or (E.HOME / "chats")
+        self._cache: dict[str, dict] = {}
         self._locks: dict[str, threading.Lock] = {}
+        self._guard = threading.Lock()
 
-    def get(self, cid: str | None) -> tuple[str, list, threading.Lock]:
-        if not cid or cid not in self._d:
-            cid = uuid.uuid4().hex
-            self._d[cid] = []
+    @staticmethod
+    def valid(cid: str | None) -> bool:
+        return bool(cid) and len(cid) == 32 and all(c in "0123456789abcdef" for c in cid)
+
+    def _path(self, cid: str) -> Path:
+        return self.dir / f"{cid}.json"
+
+    def get(self, cid: str | None) -> tuple[str, dict, threading.Lock]:
+        with self._guard:
+            if self.valid(cid) and cid in self._cache:
+                return cid, self._cache[cid], self._locks[cid]
+            chat = None
+            if self.valid(cid) and self._path(cid).exists():
+                try:
+                    chat = json.loads(self._path(cid).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    chat = None
+            if chat is None:
+                cid = uuid.uuid4().hex
+                now = time.time()
+                chat = {"id": cid, "title": "", "created": now, "updated": 0, "messages": [], "transcript": []}
+            self._cache[cid] = chat
             self._locks[cid] = threading.Lock()
-        return cid, self._d[cid], self._locks[cid]
+            return cid, chat, self._locks[cid]
 
-    def reset(self, cid: str):
-        self._d.pop(cid, None)
-        self._locks.pop(cid, None)
+    def save(self, chat: dict) -> None:
+        if not chat["transcript"]:
+            return
+        chat["updated"] = time.time()
+        self.dir.mkdir(parents=True, exist_ok=True)
+        data = dict(chat, messages=[_jsonable_message(m) for m in chat["messages"]])
+        tmp = self._path(chat["id"]).with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, default=str), encoding="utf-8")
+        os.replace(tmp, self._path(chat["id"]))
+        try:
+            os.chmod(self._path(chat["id"]), 0o600)
+        except OSError:
+            pass
+
+    def list(self) -> list[dict]:
+        out = []
+        for f in self.dir.glob("*.json") if self.dir.exists() else []:
+            try:
+                c = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            out.append({"id": c["id"], "title": c.get("title") or "Untitled", "updated": c.get("updated", 0),
+                        "turns": sum(1 for t in c.get("transcript", []) if t.get("role") == "user")})
+        return sorted(out, key=lambda c: -c["updated"])
+
+    def transcript(self, cid: str) -> dict | None:
+        if not self.valid(cid):
+            return None
+        _, chat, _ = self.get(cid)
+        if not chat["transcript"]:
+            return None
+        return {"id": chat["id"], "title": chat["title"], "updated": chat["updated"], "transcript": chat["transcript"]}
+
+    def delete(self, cid: str) -> None:
+        if not self.valid(cid):
+            return
+        with self._guard:
+            self._cache.pop(cid, None)
+            self._locks.pop(cid, None)
+        try:
+            self._path(cid).unlink()
+        except OSError:
+            pass
+
+
+def _jsonable_message(m: dict) -> dict:
+    """API history entries hold SDK block objects; store them as plain JSON the API accepts back."""
+    content = m["content"]
+    if isinstance(content, list):
+        content = [b.model_dump(mode="json", exclude_none=True) if hasattr(b, "model_dump") else b for b in content]
+    return {"role": m["role"], "content": content}
 
 
 def _trim(result: Any, limit: int = 60000) -> str:
@@ -366,12 +441,16 @@ def goals_note(goals: dict) -> str:
 
 
 def chat_stream(client, toolbox: Toolbox, history: list, user_text: str, page: str = "",
-                goals: dict | None = None) -> Iterator[dict]:
+                goals: dict | None = None, resumed_after: float = 0) -> Iterator[dict]:
     """Run one user turn. Yields UI events: {"type": "text"|"tool"|"tool_done"|"thinking"|"done"|"error", ...}.
     `history` is appended in place, exactly as the API returned it (thinking blocks included)."""
     import anthropic
 
     note = "\n\n(" + (f"The person is looking at the {page} page. " if page else "") + goals_note(goals or {}) + ")"
+    if resumed_after and resumed_after > 3600:
+        note += ("\n(This conversation is resumed after "
+                 + (f"{resumed_after / 86400:.0f} days" if resumed_after > 86400 else f"{resumed_after / 3600:.0f} hours")
+                 + "; numbers from earlier tool results are out of date. Look them up again before relying on them.)")
     start = len(history)
     history.append({"role": "user", "content": user_text + note})
     json_retries = 0

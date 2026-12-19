@@ -95,7 +95,7 @@
     if (status && !status.configured) return setup();
     const w = el("div", "ai-welcome");
     w.append(el("div", "ai-avatar", "✦"), el("h3", null, "What would you like to know?"),
-      el("p", null, "I read live prices, options, your portfolio, the suggested moves and your Era cash flow before answering."));
+      el("p", null, "I read live prices, options, your portfolio, the suggested moves and your Era cash flow before answering. Conversations are saved on this computer: find them under 🕘."));
     const cards = el("div", "ai-cards");
     SUGGESTIONS.forEach(([icon, q]) => {
       const b = el("button", "ai-card"); b.type = "button";
@@ -149,6 +149,93 @@
     input.focus();
   }
 
+  // ---- rows ---------------------------------------------------------------
+  function userRow(q) {
+    const urow = el("div", "ai-row user"); urow.appendChild(el("div", "ai-bubble-user", q)); log.appendChild(urow);
+  }
+  function metaRow(ans, md, usage) {
+    if (!md && !usage) return;
+    const meta = el("div", "ai-meta");
+    if (md) {
+      const copy = el("button", null, "Copy"); copy.type = "button";
+      copy.onclick = () => navigator.clipboard?.writeText(md).then(() => { copy.textContent = "Copied"; setTimeout(() => copy.textContent = "Copy", 1200); });
+      meta.appendChild(copy);
+    }
+    if (usage) {
+      const cost = (usage.input || 0) * PRICE_IN + (usage.output || 0) * PRICE_OUT + (usage.cache_read || 0) * PRICE_CACHE
+        + (usage.cache_write || 0) * PRICE_IN * 1.25;
+      meta.appendChild(el("span", null, `≈ ${cost < 0.01 ? "<1¢" : "$" + cost.toFixed(2)} for this answer`));
+    }
+    ans.appendChild(meta);
+  }
+  function savedAnswer(t) {  // an answer loaded from history
+    const row = el("div", "ai-row"), ans = el("div", "ai-answer"), steps = el("div", "ai-steps");
+    (t.steps || []).forEach(label => { const s = el("div", "ai-step ok"); s.append(el("span", "dot"), document.createTextNode(label)); steps.appendChild(s); });
+    const body = el("div"); if (t.text) body.appendChild(render(t.text));
+    ans.append(steps, body);
+    if (t.error) ans.appendChild(el("div", "ai-error", t.error));
+    metaRow(ans, t.text, t.usage);
+    row.append(el("div", "ai-avatar sm", "✦"), ans);
+    log.appendChild(row);
+  }
+  function showTranscript(chat) {
+    log.replaceChildren();
+    const when = chat.updated ? new Date(chat.updated * 1000) : null;
+    if (when) log.appendChild(el("div", "ai-divider", "Saved conversation · last active " + when.toLocaleString()));
+    chat.transcript.forEach(t => t.role === "user" ? userRow(t.text) : savedAnswer(t));
+    requestAnimationFrame(scroll);
+  }
+  async function loadChat(id) {
+    try {
+      const r = await fetch("/api/chats/" + id);
+      if (!r.ok) throw new Error("gone");
+      const chat = await r.json();
+      convo = chat.id; localStorage.setItem("btcterm-ai-last", convo);
+      showTranscript(chat);
+      return true;
+    } catch (_) { localStorage.removeItem("btcterm-ai-last"); return false; }
+  }
+  async function restoreLast() {
+    const last = localStorage.getItem("btcterm-ai-last");
+    if (last && await loadChat(last)) return true;
+    try {
+      const list = await (await fetch("/api/chats")).json();
+      if (list.length) return loadChat(list[0].id);
+    } catch (_) { }
+    return false;
+  }
+
+  // ---- history list -----------------------------------------------------
+  const histBox = $("#ai-history-list");
+  async function toggleHistory(show) {
+    const on = show ?? histBox.hidden;
+    histBox.hidden = !on;
+    $("#ai-history").setAttribute("aria-expanded", String(on));
+    if (!on) return;
+    histBox.replaceChildren(el("div", "hd", "Loading…"));
+    let list = [];
+    try { list = await (await fetch("/api/chats")).json(); } catch (_) { }
+    const hd = el("div", "hd"); hd.append(el("span", null, list.length ? "Past conversations" : "No saved conversations yet"));
+    histBox.replaceChildren(hd);
+    list.forEach(c => {
+      const item = el("div", "ai-hitem" + (c.id === convo ? " cur" : ""));
+      const d = new Date(c.updated * 1000);
+      const sameDay = d.toDateString() === new Date().toDateString();
+      item.append(el("span", "t", c.title), el("span", "d", sameDay ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : d.toLocaleDateString()));
+      const x = el("button", "ai-icon-btn x", "✕"); x.type = "button"; x.title = "Delete"; x.setAttribute("aria-label", "Delete conversation");
+      x.onclick = async e => {
+        e.stopPropagation();
+        if (!confirm(`Delete "${c.title}"?`)) return;
+        await fetch("/api/chats/" + c.id, { method: "DELETE" });
+        if (c.id === convo) { convo = null; localStorage.removeItem("btcterm-ai-last"); welcome(); }
+        toggleHistory(true);
+      };
+      item.appendChild(x);
+      item.onclick = async () => { if (busy) return; await loadChat(c.id); toggleHistory(false); };
+      histBox.appendChild(item);
+    });
+  }
+
   // ---- conversation ---------------------------------------------------------
   async function ask(q) {
     q = (q || "").trim();
@@ -157,7 +244,8 @@
     if (log.querySelector(".ai-welcome, .ai-setup")) log.replaceChildren();
     busy = true; send.disabled = true; text.value = ""; text.style.height = "auto";
 
-    const urow = el("div", "ai-row user"); urow.appendChild(el("div", "ai-bubble-user", q)); log.appendChild(urow);
+    if (log.querySelector(".ai-divider")) log.querySelector(".ai-divider").textContent = "Continuing saved conversation";
+    userRow(q);
     const row = el("div", "ai-row"), ans = el("div", "ai-answer"), steps = el("div", "ai-steps"), body = el("div");
     const typing = el("div", "ai-typing"); typing.append(el("i"), el("i"), el("i"));
     body.appendChild(typing);
@@ -185,7 +273,7 @@
           const data = chunk.split("\n").filter(l => l.startsWith("data:")).map(l => l.slice(5).trim()).join("\n");
           if (!data) continue;
           const ev = JSON.parse(data);
-          if (ev.type === "start") convo = ev.conversation_id;
+          if (ev.type === "start") { convo = ev.conversation_id; localStorage.setItem("btcterm-ai-last", convo); }
           else if (ev.type === "tool") {
             const s = el("div", "ai-step"); s.append(el("span", "dot"), document.createTextNode(ev.label + "…"));
             steps.appendChild(s); (running[ev.name] = running[ev.name] || []).push(s); scroll();
@@ -206,20 +294,7 @@
     } finally {
       if (raf) cancelAnimationFrame(raf);
       if (md) paint(); else typing.remove();
-      if (md || usage) {
-        const meta = el("div", "ai-meta");
-        if (md) {
-          const copy = el("button", null, "Copy"); copy.type = "button";
-          copy.onclick = () => navigator.clipboard?.writeText(md).then(() => { copy.textContent = "Copied"; setTimeout(() => copy.textContent = "Copy", 1200); });
-          meta.appendChild(copy);
-        }
-        if (usage) {
-          const cost = (usage.input || 0) * PRICE_IN + (usage.output || 0) * PRICE_OUT + (usage.cache_read || 0) * PRICE_CACHE
-            + (usage.cache_write || 0) * PRICE_IN * 1.25;
-          meta.appendChild(el("span", null, `≈ ${cost < 0.01 ? "<1¢" : "$" + cost.toFixed(2)} for this answer`));
-        }
-        ans.appendChild(meta);
-      }
+      metaRow(ans, md, usage);
       busy = false; send.disabled = false; text.focus(); scroll();
     }
   }
@@ -233,7 +308,9 @@
     if (!on) return;
     paintContext();
     if (!status) { try { status = await (await fetch("/api/ai")).json(); } catch (_) { status = { configured: false }; } paintStatus(); }
-    if (!log.children.length) welcome();
+    if (!log.children.length) {
+      if (!(status?.configured && await restoreLast())) welcome();
+    }
     text.focus();
   }
 
@@ -242,9 +319,9 @@
   $("#ai-close").addEventListener("click", () => open(false));
   $("#ai-new").addEventListener("click", () => {
     if (busy) return;
-    if (convo) fetch("/api/chat/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ conversation_id: convo }) });
-    convo = null; welcome();
+    convo = null; localStorage.removeItem("btcterm-ai-last"); toggleHistory(false); welcome();
   });
+  $("#ai-history").addEventListener("click", () => toggleHistory());
   form.addEventListener("submit", e => { e.preventDefault(); ask(text.value); });
   text.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(text.value); } });
   text.addEventListener("input", () => { text.style.height = "auto"; text.style.height = Math.min(text.scrollHeight, 160) + "px"; });
