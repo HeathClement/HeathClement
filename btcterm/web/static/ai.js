@@ -61,7 +61,9 @@
         while (i < lines.length && isList(lines[i])) { const li = el("li"); inline(li, lines[i].replace(/^\s*([-*•]|\d+[.)])\s+/, "")); list.appendChild(li); i++; }
         frag.appendChild(list); continue;
       }
-      const para = [];
+      // Always consume at least one line: a table row whose separator hasn't streamed in yet
+      // lands here, and must not stall the loop.
+      const para = [lines[i++]];
       while (i < lines.length && lines[i].trim() && !isList(lines[i]) && !/^#{1,4}\s/.test(lines[i]) && !isRow(lines[i])) para.push(lines[i++]);
       const p = el("p"); inline(p, para.join(" ")); frag.appendChild(p);
     }
@@ -331,5 +333,5 @@
   });
   setInterval(() => { if (!panel.hidden) paintContext(); }, 5000);
   if (localStorage.getItem("btcterm-ai-open")) open(true);
-  window.AIPanel = { open, ask };
+  window.AIPanel = { open, ask, render };
 })();
