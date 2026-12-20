@@ -118,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         if path.exists():
             console.print("[yellow]portfolio.yaml already exists; not overwriting[/]")
             return 1
-        path.write_text(EXAMPLE)
+        path.write_text(EXAMPLE, encoding="utf-8")
         console.print("wrote portfolio.yaml")
         return 0
 

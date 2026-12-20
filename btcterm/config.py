@@ -13,6 +13,19 @@ DEFAULT_PATH = Path(__file__).with_name("default_config.yaml")
 USER_PATHS = [Path("config.yaml"), Path.home() / ".btcterm" / "config.yaml"]
 
 
+def read_text(p: Path) -> str:
+    """Read a text file as UTF-8, falling back to the system encoding (files edited by hand on Windows)."""
+    data = Path(p).read_bytes()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode(errors="replace")
+
+
+def write_text(p: Path, text: str) -> None:
+    Path(p).write_text(text, encoding="utf-8")
+
+
 def _merge(base: dict, over: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in (over or {}).items():
@@ -69,12 +82,12 @@ class Config:
 
 
 def load_config(path: str | Path | None = None) -> Config:
-    raw = yaml.safe_load(DEFAULT_PATH.read_text())
+    raw = yaml.safe_load(read_text(DEFAULT_PATH))
     sources = [str(DEFAULT_PATH)]
     candidates = [Path(path)] if path else USER_PATHS
     for p in candidates:
         if p.exists():
-            raw = _merge(raw, yaml.safe_load(p.read_text()) or {})
+            raw = _merge(raw, yaml.safe_load(read_text(p)) or {})
             sources.append(str(p))
             break
     else:

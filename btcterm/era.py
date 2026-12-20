@@ -55,14 +55,14 @@ class EraError(Exception):
 
 def _read_json(p: Path) -> dict:
     try:
-        return json.loads(p.read_text())
+        return json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
 
 def _write_private(p: Path, data: dict) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, indent=2))
+    p.write_text(json.dumps(data, indent=2), encoding="utf-8")
     try:
         os.chmod(p, 0o600)
     except OSError:

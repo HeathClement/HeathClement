@@ -83,7 +83,7 @@ def apply(log=print) -> dict:
     log("Installing dependencies")
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", str(ROOT)], check=False,
                    capture_output=True)
-    new = re.search(r'__version__\s*=\s*"([^"]+)"', (pkg / "__init__.py").read_text()).group(1)
+    new = re.search(r'__version__\s*=\s*"([^"]+)"', (pkg / "__init__.py").read_text(encoding="utf-8")).group(1)
     log(f"Updated {__version__} -> {new}")
     return {"previous": __version__, "version": new}
 

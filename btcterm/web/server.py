@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from .. import assistant as AI
 from .. import era as E
 from .. import options as O
-from ..config import USER_PATHS, Config, load_config
+from ..config import USER_PATHS, Config, load_config, read_text, write_text
 from ..data import Provider, make_provider
 from ..engine import Snapshot, build_snapshot, option_view
 from ..moves import suggest_moves
@@ -99,7 +99,7 @@ class State:
     def portfolio(self) -> dict | None:
         if not self.portfolio_path.exists():
             return None
-        return yaml.safe_load(self.portfolio_path.read_text()) or {}
+        return yaml.safe_load(read_text(self.portfolio_path)) or {}
 
     def screens(self, sym: str, max_dte: int = 120) -> pd.DataFrame:
         today = dt.date.today()
@@ -282,7 +282,7 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
         pf = st.portfolio() or {"cash": 0.0, "positions": []}
         goals = clean_goals({**(pf.get("goals") or {}), **update})
         pf["goals"] = goals
-        st.portfolio_path.write_text("# Saved by the btcterm app\n" + yaml.safe_dump(pf, sort_keys=False))
+        write_text(st.portfolio_path, "# Saved by the btcterm app\n" + yaml.safe_dump(pf, sort_keys=False))
         return goals
 
     @app.put("/api/goals")
@@ -398,10 +398,10 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
         if body.get("reserve_months") not in (None, ""):
             new["reserve_months"] = float(body["reserve_months"])
         path = user_cfg_path()
-        cur = (yaml.safe_load(path.read_text()) if path.exists() else {}) or {}
+        cur = (yaml.safe_load(read_text(path)) if path.exists() else {}) or {}
         cur["era"] = {**(cur.get("era") or {}), **new}
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("# Saved by the btcterm app: overrides btcterm/default_config.yaml\n"
+        write_text(path, "# Saved by the btcterm app: overrides btcterm/default_config.yaml\n"
                         + yaml.safe_dump(cur, sort_keys=False))
         if not st.cfg_path:
             st.cfg_path = str(path)
@@ -543,7 +543,7 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
             vals = {str(a): float(b) for a, b in (pf.get(k) or {}).items() if b not in (None, "")}
             if vals:
                 out[k] = vals
-        st.portfolio_path.write_text("# Saved by the btcterm app\n" + yaml.safe_dump(out, sort_keys=False))
+        write_text(st.portfolio_path, "# Saved by the btcterm app\n" + yaml.safe_dump(out, sort_keys=False))
         pushing = bool(E.get_api_key() and st.era_settings().get("enabled") and st.era_settings().get("push_on_save"))
         if pushing:
             def bg():
@@ -583,7 +583,7 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
     @app.put("/api/settings")
     def put_settings(body: dict = Body(...)):
         path = user_cfg_path()
-        cur = yaml.safe_load(path.read_text()) if path.exists() else {}
+        cur = yaml.safe_load(read_text(path)) if path.exists() else {}
         cur = cur or {}
         sett = cur.setdefault("settings", {})
         if body.get("risk_free_rate") not in (None, ""):
@@ -604,7 +604,7 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
                 if st.cfg.instruments[sym].get(f) != v:
                     inst.setdefault(sym, {})[f] = v
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("# Saved by the btcterm app: overrides btcterm/default_config.yaml\n"
+        write_text(path, "# Saved by the btcterm app: overrides btcterm/default_config.yaml\n"
                         + yaml.safe_dump(cur, sort_keys=False))
         if not st.cfg_path:
             st.cfg_path = str(path)
@@ -614,6 +614,11 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
 
     # ---- static UI -------------------------------------------------------
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    @app.exception_handler(Exception)
+    async def log_errors(request, exc):
+        _crash_report_quiet(exc)
+        return JSONResponse({"detail": f"Internal error: {exc}"}, status_code=500)
 
     @app.middleware("http")
     async def no_stale_assets(request, call_next):
@@ -714,8 +719,52 @@ def _take_over(url: str) -> bool:
     return False
 
 
+def _crash_report_quiet(exc: BaseException) -> None:
+    import traceback
+    try:
+        E.HOME.mkdir(parents=True, exist_ok=True)
+        with open(E.HOME / "app.log", "a", encoding="utf-8", errors="replace") as f:
+            f.write(f"\n--- request error {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n"
+                    + "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+    except OSError:
+        pass
+
+
+def _crash_report(exc: BaseException) -> str:
+    """Write the traceback to ~/.btcterm/app.log and, without a console on Windows, pop up a message."""
+    import traceback
+    from .. import __version__
+    detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    log = E.HOME / "app.log"
+    try:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a", encoding="utf-8", errors="replace") as f:
+            f.write(f"\n=== crash {time.strftime('%Y-%m-%d %H:%M:%S')} (v{__version__}) ===\n{detail}")
+    except OSError:
+        pass
+    if sys.platform == "win32" and (sys.stdout is None or getattr(sys.stdout, "name", "").endswith("app.log")):
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(
+                None, f"BTC Treasury Desk stopped because of an error:\n\n{exc}\n\nDetails were saved to:\n{log}",
+                "BTC Treasury Desk", 0x10)
+        except Exception:
+            pass
+    return detail
+
+
 def run(cfg_path=None, demo=False, portfolio_path="portfolio.yaml", host="127.0.0.1", port=8765,
         open_browser=True, window=False):
+    try:
+        _run(cfg_path, demo, portfolio_path, host, port, open_browser, window)
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as e:
+        print(_crash_report(e), file=sys.stderr if sys.stderr else None)
+        raise SystemExit(1)
+
+
+def _run(cfg_path, demo, portfolio_path, host, port, open_browser, window):
     import webbrowser
 
     import uvicorn
@@ -743,7 +792,7 @@ def run(cfg_path=None, demo=False, portfolio_path="portfolio.yaml", host="127.0.
     if sys.stdout is None or sys.stderr is None:  # started without a console (pythonw / shortcut)
         log = E.HOME / "app.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        sys.stdout = sys.stderr = open(log, "a", buffering=1)
+        sys.stdout = sys.stderr = open(log, "a", buffering=1, encoding="utf-8", errors="replace")
     app = create_app(cfg_path, demo, portfolio_path)
     if open_browser:
         threading.Timer(1.2, show).start()

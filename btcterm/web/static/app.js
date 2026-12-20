@@ -914,6 +914,15 @@
     $("#theme-toggle").textContent = t === "dark" ? "Light mode" : "Dark mode";
   }
   window.BTC = { get state() { return S; } };
+  let shownErr = false;
+  const showErr = msg => {
+    if (shownErr) return; shownErr = true;
+    const n = h("div", { class: "notice err" }, "✕ ", h("span", null, "Something went wrong on this page: " + msg + ". Press Refresh, or reopen the app. If it keeps happening, send a screenshot of this."),
+      h("button", { class: "x", "aria-label": "Dismiss", onclick: () => { n.remove(); shownErr = false; } }, "×"));
+    $("#banner").prepend(n);
+  };
+  addEventListener("error", e => showErr(e.message || "script error"));
+  addEventListener("unhandledrejection", e => showErr(String(e.reason?.message || e.reason)));
   setTimeout(checkUpdateBanner, 4000);
   api("/api/version").then(v => { const f = document.querySelector(".sidebar-foot .fine"); if (f) f.textContent = `v${v.version} · Analytics only, not investment advice.`; }).catch(() => { });
   setTheme(localStorage.getItem("btcterm-theme") || "dark");

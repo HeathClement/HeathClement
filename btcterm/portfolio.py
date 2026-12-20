@@ -76,7 +76,8 @@ class PortfolioReport:
 
 
 def load_portfolio(path: str | Path) -> dict:
-    return yaml.safe_load(Path(path).read_text()) or {}
+    from .config import read_text
+    return yaml.safe_load(read_text(path)) or {}
 
 
 def _beta(snap: Snapshot, sym: str) -> float:
