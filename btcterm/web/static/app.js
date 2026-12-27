@@ -645,8 +645,43 @@
       h("p", { class: "muted small", style: "margin:0 0 10px" }, "These steer the suggested moves and the AI analyst. You can also just tell the analyst your goals in the chat."),
       h("div", { class: "form-grid" }, h("label", null, "Main goal", gObj), h("label", null, "Monthly income target ($)", gInc), h("label", null, "Risk tolerance", gRisk)),
       h("label", { style: "display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--text-2);margin-top:10px" }, "Notes", gNotes));
-    const tIn = k => h("input", { type: "number", step: "any", value: tg[k] != null ? +(tg[k] * 100).toFixed(1) : "", "data-t": k, placeholder: "%" });
-    const lIn = (k, scale = 1) => h("input", { type: "number", step: "any", value: lim[k] != null ? +(lim[k] * scale).toFixed(2) : "", "data-l": k, "data-s": scale });
+    // Targets and limits are optional. Blank = not set (null): never rebalanced against.
+    // Stored values are a number, null, or {value: 0, explicit_zero: true} for a deliberate 0.
+    const allocVal = v => v == null ? null : (typeof v === "object" ? (v.explicit_zero ? 0 : null) : +v);
+    const allocField = (group, k, scale, placeholder) => {
+      const v = allocVal(group === "t" ? tg[k] : lim[k]);
+      const input = h("input", { type: "number", step: "any", min: 0, value: v == null ? "" : +(v * scale).toFixed(2),
+        placeholder, "data-group": group, "data-k": k, "data-s": scale, "data-zero": v === 0 ? "1" : "", style: "flex:1;min-width:0" });
+      input.addEventListener("input", () => { input.dataset.zero = ""; });
+      const clear = h("button", { class: "ghost small", type: "button", title: "Clear: no " + (group === "t" ? "target" : "limit"),
+        "aria-label": "Clear", onclick: () => { input.value = ""; input.dataset.zero = ""; input.focus(); } }, "×");
+      return h("span", { style: "display:flex;gap:4px" }, input, clear);
+    };
+    const tIn = k => allocField("t", k, 100, "No target");
+    const lIn = (k, scale = 1) => allocField("l", k, scale, "No limit");
+    const ZERO_MSG = {
+      t: "0% means the terminal will suggest selling everything in this sleeve. Continue?",
+      max_single_name: "A 0% single-name limit means every position will be flagged as too big. Continue?",
+      max_btc_beta_exposure: "A 0× BTC-beta limit means the terminal will treat any bitcoin exposure as too much. Continue?",
+    };
+    function readAlloc() {  // -> {targets, limits} or null if the user backed out of a 0
+      const out = { targets: {}, limits: {} };
+      for (const i of editor.querySelectorAll("[data-group]")) {
+        const bucket = i.dataset.group === "t" ? out.targets : out.limits, k = i.dataset.k;
+        if (i.value.trim() === "") { bucket[k] = null; continue; }
+        const v = +i.value / +i.dataset.s;
+        if (!isFinite(v) || v < 0) { bucket[k] = null; continue; }
+        if (v === 0) {
+          if (k === "min_cash_pct") { bucket[k] = null; continue; }  // a 0% reserve is the same as no reserve
+          if (i.dataset.zero !== "1" && !confirm(ZERO_MSG[i.dataset.group === "t" ? "t" : k] || ZERO_MSG.t)) { i.focus(); return null; }
+          i.dataset.zero = "1";
+          bucket[k] = { value: 0, explicit_zero: true };
+          continue;
+        }
+        bucket[k] = v;
+      }
+      return out;
+    }
     const msg = h("span", { class: "muted small" });
 
     const save = async () => {
@@ -656,9 +691,9 @@
       })).filter(p => p.symbol && p.qty);
       const missing = positions.find(p => p.type && (!p.strike || !p.expiry));
       if (missing) { msg.textContent = `${missing.symbol} ${missing.type}: pick an expiry and strike.`; msg.className = "neg small"; return; }
-      const targets = {}, limits = {};
-      editor.querySelectorAll("[data-t]").forEach(i => { if (i.value !== "") targets[i.dataset.t] = +i.value / 100; });
-      editor.querySelectorAll("[data-l]").forEach(i => { if (i.value !== "") limits[i.dataset.l] = +i.value / +i.dataset.s; });
+      const alloc = readAlloc();
+      if (!alloc) { msg.className = "muted small"; msg.textContent = "Not saved. Change or clear the 0 and save again."; return; }
+      const { targets, limits } = alloc;
       try {
         await api("/api/portfolio", { method: "PUT", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ portfolio: { cash: +cash.value || 0, positions, targets, limits,
@@ -689,7 +724,7 @@
         h("div", null, h("span", { class: "muted" }, "Cost basis"), totals.cost),
         h("div", null, h("span", { class: "muted" }, "Unrealized P&L"), totals.pnl)),
       h("details", { style: "margin-top:16px" }, h("summary", null, "Targets & risk limits (optional)"),
-        h("p", { class: "muted small", style: "margin:8px 0" }, "Targets are % of your portfolio; 'Income' covers all preferreds. They drive the rebalance and sizing suggestions."),
+        h("p", { class: "muted small", style: "margin:8px 0" }, "All optional. Targets are % of your portfolio; 'Income' covers all preferreds. Leave a field blank for no target: that sleeve is never rebalanced, and buy ideas are sized from your goals and cash instead."),
         h("div", { class: "form-grid" },
           h("label", null, "MSTR target %", tIn("MSTR")), h("label", null, "BTC target %", tIn("BTC")), h("label", null, "ASST target %", tIn("ASST")),
           h("label", null, "Income target %", tIn("income")), h("label", null, "Max single name %", lIn("max_single_name", 100)),

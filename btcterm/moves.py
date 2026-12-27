@@ -87,9 +87,10 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
     monthly_expense, reserve_months, use_bank_cash (bool)."""
     screens = screens or {}
     era = era or {}
-    pf = pf or {}
-    limits = pf.get("limits") or {}
-    targets = {str(k): float(v) for k, v in (pf.get("targets") or {}).items()}
+    from .portfolio import get_limit, normalize_allocation, set_targets
+
+    pf = normalize_allocation(pf)
+    targets = set_targets(pf)             # only sleeves with a real target; null = never rebalanced
     goals = pf.get("goals") or {}
     objective = str(goals.get("objective") or "balanced")
     moves: list[Move] = []
@@ -119,8 +120,9 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
     has_pf = report is not None
     nav = report.nav if has_pf else NAN
     cash = report.cash if has_pf else NAN
-    min_cash_pct = float(limits.get("min_cash_pct", 0.05))
-    deployable = max(cash - nav * min_cash_pct, 0.0) if has_pf else NAN
+    min_cash_pct = get_limit(pf, "min_cash_pct")   # None = no cash reserve set
+    reserve_cash = nav * min_cash_pct if has_pf and min_cash_pct is not None else 0.0
+    deployable = max(cash - reserve_cash, 0.0) if has_pf else NAN
 
     # Bank context from Era: cash above an emergency reserve can fund moves
     bank_cash = float(era.get("bank_cash", NAN)) if era else NAN
@@ -133,7 +135,7 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
     months_covered = (bank_cash - card_debt) / m_exp if _ok(bank_cash) and _ok(m_exp) and m_exp > 0 else NAN
     if has_pf and era.get("use_bank_cash") and _ok(bank_excess) and bank_excess > 0:
         deployable += bank_excess
-    max_beta = float(limits.get("max_btc_beta_exposure", 1.25))
+    max_beta = get_limit(pf, "max_btc_beta_exposure")  # None = no beta limit
     beta_lev = report.btc_equiv_usd / nav if has_pf and nav else NAN
     w = report.weights if has_pf else pd.DataFrame()
 
@@ -155,13 +157,29 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
                     short_calls += -x.qty
             else:
                 held[x.symbol] = held.get(x.symbol, 0.0) + x.qty
-    over_beta = _ok(beta_lev) and beta_lev > max_beta
+    over_beta = max_beta is not None and _ok(beta_lev) and beta_lev > max_beta
 
-    def tranche(target_gap: float, cap_pct: float = 0.05) -> tuple[float, str]:
+    # Per-idea size when a sleeve has no target: scaled by the stated risk tolerance.
+    risk_cap = {"low": 0.05, "medium": 0.10, "high": 0.15}.get(str(goals.get("risk") or ""), 0.05)
+
+    def tranche(target_gap: float, cap_pct: float = 0.05, need: float = NAN, income_idea: bool = False) -> tuple[float, str]:
+        """Size a buy. With a target: the shortfall vs target (unchanged behaviour). Without one: from
+        the goals: `need` (e.g. capital to close an income gap), the risk tolerance, and the objective
+        (growth buys stay small when the goal is income). Always capped by spare cash."""
+        cap = cap_pct if (objective == "income" and not income_idea) else max(cap_pct, risk_cap)
         if not has_pf:
-            return NAN, f"Up to {cap_pct*100:.0f}% of portfolio per tranche"
-        amt = min(max(target_gap, 0) * nav if _ok(target_gap) else cap_pct * nav, deployable, cap_pct * nav * 2)
-        return amt, f"{_usd(amt)} ({amt/nav*100:.1f}% of NAV)" if amt > 0 else "No deployable cash above your reserve"
+            return NAN, f"Up to {cap*100:.0f}% of portfolio per tranche"
+        if _ok(target_gap):
+            want, limit = max(target_gap, 0) * nav, cap_pct * nav * 2
+        else:
+            limit = cap * nav  # one idea; the income ladder spreads larger amounts across issues
+            want = min(need, limit) if _ok(need) and need > 0 else limit
+        amt = min(want, deployable, limit)
+        if amt > 0:
+            return amt, f"{_usd(amt)} ({amt/nav*100:.1f}% of NAV)"
+        if _ok(target_gap) and target_gap <= 0:
+            return 0.0, "Already at or above your target for this sleeve"
+        return 0.0, ("No spare cash above your reserve" if min_cash_pct is not None else "No spare cash to deploy")
 
     # ---- 1. BTC exposure: cheapest route --------------------------------
     if _ok(mnav):
@@ -263,17 +281,27 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
     prefs = [p for p in snap.prefs if _ok(p.current_yield) and not p.warnings]
     ranked = sorted(prefs, key=lambda p: (p.total_return_to_par_1y if p.rate_type == "variable" else p.current_yield)
                     - (0.02 if not p.cumulative else 0) - 0.005 * (p.seniority - 1), reverse=True)
+    # Goal-based sizing for income ideas when there's no income target: the capital that would
+    # close the monthly income goal at the top preferreds' blended yield.
+    income_need_capital = NAN
+    _tgt_m = _f_or_nan(goals.get("income_target_monthly"))
+    _top3 = [p for p in ranked if p.cumulative][:3] or ranked[:3]
+    if _ok(_tgt_m) and _tgt_m > 0 and _top3:
+        _y = sum(p.current_yield for p in _top3) / len(_top3)
+        _cur = report.annual_income if has_pf else 0.0
+        if _y > 0 and _tgt_m * 12 > _cur:
+            income_need_capital = (_tgt_m * 12 - _cur) / _y
     for i, p in enumerate(ranked[:2]):
         spread = p.current_yield - rf
         score = 30 + spread * 250 + (max(-p.discount_to_par, 0) * 120 if p.rate_type == "variable" else 0)
         score += -12 if not p.cumulative else 0
         score += -15 if _ok(cov) and cov < 2 else 0
-        income_full = _ok(income_gap) and income_gap < -0.03
+        income_full = _ok(income_gap) and income_gap < -0.03   # only possible when an income target is set
         score += 8 if _ok(income_gap) and income_gap > 0.03 else (-30 if income_full else 0)
         score -= 8 * i
         if p.conversion_value == p.conversion_value:
             score -= 5  # STRK: you pay for an option, so it's less of a pure yield play
-        amt, size = tranche(income_gap if _ok(income_gap) else NAN, 0.05)
+        amt, size = tranche(income_gap if _ok(income_gap) else NAN, 0.05, need=income_need_capital, income_idea=True)
         if income_full:
             amt, size = NAN, "Only by switching within your income sleeve, which is already over target"
         inc = amt * p.current_yield if _ok(amt) and amt > 0 else NAN
@@ -408,7 +436,7 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
             if not cand.empty:
                 hedge_put = cand.iloc[(cand["delta"] + 0.25).abs().argsort()].iloc[0]
         collar = _ok(skew) and skew > 0.06
-        score = 40 + (max(beta_lev - max_beta, 0) * 60 if _ok(beta_lev) else 0) + (15 if btc_down else 0)
+        score = 40 + (max(beta_lev - max_beta, 0) * 60 if over_beta else 0) + (15 if btc_down else 0)
         moves.append(Move("hedge", "Hedge", "hedge", "MSTR / BTC",
                           ("Collar MSTR: buy a put, sell a call to pay for it" if collar else "Buy MSTR protective put spread"),
                           _clamp(score),
@@ -529,7 +557,7 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
         why_cash.append("Some config inputs (holdings/rates) are stale. Refresh them before acting on valuation signals.")
     if best_other < 55:
         why_cash.append("No other move has a strong edge right now.")
-    build = has_pf and _ok(cash_pct) and cash_pct < min_cash_pct
+    build = has_pf and min_cash_pct is not None and _ok(cash_pct) and cash_pct < min_cash_pct
     if build:
         hold_score += 25
         why_cash.insert(0, f"Cash is {cash_pct*100:.1f}% of NAV, below your {min_cash_pct*100:.0f}% reserve.")
@@ -542,9 +570,12 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
                       risks=["Opportunity cost if BTC rallies.", "Cash loses to inflation over long horizons."],
                       invalidation="A move above scoring 70+, or BTC reclaiming its trend."))
 
-    in_band = has_pf and all(not _ok(r.get("drift")) or abs(r["drift"]) <= 0.05 for _, r in w.iterrows())
-    nothing_score = 60 - best_other * 0.45 + (15 if in_band else -10) - (10 if report and report.alerts else 0)
-    why_nothing = ["Your allocation is within 5pp of every target."] if in_band else []
+    has_targets = bool(targets)
+    in_band = has_pf and has_targets and all(not _ok(r.get("drift")) or abs(r["drift"]) <= 0.05 for _, r in w.iterrows())
+    nothing_score = 60 - best_other * 0.45 + (15 if in_band else (0 if not has_targets else -10)) \
+        - (10 if report and report.alerts else 0)
+    why_nothing = (["Your allocation is within 5pp of every target."] if in_band else
+                   ["You haven't set allocation targets, so there's nothing to rebalance against."] if has_pf and not has_targets else [])
     if not has_pf:
         why_nothing.append("Load a portfolio to see whether your positioning already fits the signals.")
     if best_other < 60:

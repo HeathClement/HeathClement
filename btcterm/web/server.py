@@ -99,7 +99,8 @@ class State:
     def portfolio(self) -> dict | None:
         if not self.portfolio_path.exists():
             return None
-        return yaml.safe_load(read_text(self.portfolio_path)) or {}
+        from ..portfolio import load_portfolio
+        return load_portfolio(self.portfolio_path)  # targets/limits normalized (legacy 0 -> null)
 
     def screens(self, sym: str, max_dte: int = 120) -> pd.DataFrame:
         today = dt.date.today()
@@ -539,10 +540,13 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
         g = clean_goals(pf.get("goals"))
         if g:
             out["goals"] = g
+        # Every target/limit is optional: blank -> null (never rebalanced against). A plain 0 is
+        # also stored as null; only {"value": 0, "explicit_zero": true} (confirmed in the UI) is a real 0%.
+        from ..portfolio import serialize_allocation
         for k in ("targets", "limits"):
-            vals = {str(a): float(b) for a, b in (pf.get(k) or {}).items() if b not in (None, "")}
-            if vals:
-                out[k] = vals
+            raw = pf.get(k) or {}
+            if isinstance(raw, dict) and raw:
+                out[k] = serialize_allocation(raw)
         write_text(st.portfolio_path, "# Saved by the btcterm app\n" + yaml.safe_dump(out, sort_keys=False))
         pushing = bool(E.get_api_key() and st.era_settings().get("enabled") and st.era_settings().get("push_on_save"))
         if pushing:

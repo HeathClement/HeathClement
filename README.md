@@ -163,9 +163,16 @@ positions:
   - {symbol: BTC,  qty: 0.5, cost: 62000}
   - {symbol: STRC, qty: 300, cost: 97.5}
   - {symbol: MSTR, type: call, strike: 250, expiry: "2027-01-15", qty: -2, cost: 9.5}
-targets: {MSTR: 0.30, BTC: 0.30, income: 0.30}   # "income" = all preferreds
+targets: {MSTR: 0.30, BTC: null, income: 0.30}   # "income" = all preferreds; null = no target
 limits:  {max_single_name: 0.40, max_btc_beta_exposure: 1.25, min_cash_pct: 0.05}
 ```
+
+Every target and limit is optional. A sleeve with no target (blank or `null`) is never
+rebalanced: no trim suggestions, no drift, no "over target" notes. Buy ideas are then sized from
+your goals and spare cash. A limit that isn't set isn't checked, and with no `min_cash_pct` there's
+no cash reserve. Older files stored blanks as `0`, so a bare `0` is read as "not set". A real 0%
+target ("sell all of it") is saved as `{value: 0, explicit_zero: true}`, which is what the editor
+writes after you confirm a 0.
 
 `portfolio.yaml` is git-ignored.
 

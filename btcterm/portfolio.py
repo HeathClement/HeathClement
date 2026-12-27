@@ -10,11 +10,16 @@ Portfolio file (YAML):
       - {symbol: MSTR, type: call, strike: 250, expiry: 2027-01-15, qty: -2, cost: 14.2}
     targets:                       # optional: desired weights, for drift checks
       MSTR: 0.35
-      BTC: 0.30
+      BTC: null                    # null or missing = no target: never rebalanced
       income: 0.25                 # all preferreds together
-    limits:
+      ASST: {value: 0, explicit_zero: true}   # a real 0% target (sell it all)
+    limits:                        # all optional; missing/null = no limit
       max_single_name: 0.40
       max_btc_beta_exposure: 1.25  # BTC-equivalent exposure as a multiple of NAV
+      min_cash_pct: 0.05           # cash reserve as a share of NAV
+
+Every target and limit is optional. A plain 0 is read as "not set" (older
+versions stored blanks as 0); a deliberate zero needs `explicit_zero: true`.
 """
 from __future__ import annotations
 
@@ -75,9 +80,83 @@ class PortfolioReport:
     guidance: list[str] = field(default_factory=list)
 
 
+TARGET_SLEEVES = ("MSTR", "BTC", "ASST", "income")
+LIMIT_KEYS = ("max_single_name", "max_btc_beta_exposure", "min_cash_pct")
+
+
+def _setting(v) -> float | None:
+    """One target/limit value -> float, or None when not set.
+
+    None, "", NaN and a bare 0 all mean "not set" (older versions saved blanks as 0).
+    A deliberate zero is {"value": 0, "explicit_zero": true}."""
+    if isinstance(v, dict):
+        val = _setting_num(v.get("value"))
+        if val == 0.0 and not v.get("explicit_zero"):
+            return None
+        return val
+    val = _setting_num(v)
+    return None if val == 0.0 else val
+
+
+def _setting_num(v) -> float | None:
+    if v is None or v == "" or isinstance(v, bool):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(f) or f < 0:
+        return None
+    return f
+
+
+EXPLICIT_ZERO = {"value": 0.0, "explicit_zero": True}
+
+
+def _canonical(v):
+    """float, None, or the explicit-zero marker (kept as a marker so normalizing twice is harmless)."""
+    f = _setting(v)
+    return dict(EXPLICIT_ZERO) if f == 0.0 else f
+
+
+def normalize_allocation(pf: dict | None) -> dict:
+    """Return a copy of the portfolio with `targets` and `limits` in canonical form:
+    {key: float | None | {"value": 0.0, "explicit_zero": True}}.
+
+    Idempotent; every consumer calls it, so legacy files (blanks saved as 0)
+    load as "not set" with no separate migration step."""
+    pf = dict(pf or {})
+    for key in ("targets", "limits"):
+        raw = pf.get(key) or {}
+        pf[key] = {str(k): _canonical(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+    return pf
+
+
+def set_targets(pf: dict) -> dict[str, float]:
+    """Only the targets that are actually set, as floats (explicit zeros included as 0.0)."""
+    vals = {k: _setting(v) for k, v in normalize_allocation(pf)["targets"].items()}
+    return {k: v for k, v in vals.items() if v is not None}
+
+
+def get_limit(pf: dict, key: str) -> float | None:
+    return _setting(normalize_allocation(pf)["limits"].get(key))
+
+
+def serialize_allocation(values: dict, explicit_zero: set[str] | None = None) -> dict:
+    """For saving: floats as-is, blanks as null, a confirmed zero as {value: 0, explicit_zero: true}."""
+    explicit_zero = explicit_zero or set()
+    out = {}
+    for k, v in values.items():
+        if k in explicit_zero and _setting_num(v) == 0.0:
+            out[str(k)] = dict(EXPLICIT_ZERO)
+        else:
+            out[str(k)] = _canonical(v)
+    return out
+
+
 def load_portfolio(path: str | Path) -> dict:
     from .config import read_text
-    return yaml.safe_load(read_text(path)) or {}
+    return normalize_allocation(yaml.safe_load(read_text(path)) or {})
 
 
 def _beta(snap: Snapshot, sym: str) -> float:
@@ -111,6 +190,7 @@ def _ensure_quote(snap: Snapshot, sym: str, provider) -> dict:
 
 
 def value_portfolio(pf: dict, snap: Snapshot, cfg: Config, provider=None, today: dt.date | None = None) -> PortfolioReport:
+    pf = normalize_allocation(pf)
     today = today or dt.date.today()
     r = cfg.risk_free
     holdings: list[Holding] = []
@@ -219,8 +299,9 @@ def value_portfolio(pf: dict, snap: Snapshot, cfg: Config, provider=None, today:
     buckets["cash"] = cash
     w = pd.DataFrame({"exposure": pd.Series(buckets)})
     w["weight"] = w["exposure"] / nav if nav else NAN
-    targets = {str(k): float(v) for k, v in (pf.get("targets") or {}).items()}
-    w["target"] = pd.Series(targets)
+    # a sleeve with no target (null) gets NaN target and drift, shown as "—" and never rebalanced
+    targets = set_targets(pf)
+    w["target"] = pd.Series(targets, dtype=float).reindex(w.index)
     w["drift"] = w["weight"] - w["target"]
 
     rep = PortfolioReport(holdings, cash, nav, btc_eq, btc_eq / btc_px if btc_px else NAN, income, totals, w, alerts)
@@ -230,16 +311,16 @@ def value_portfolio(pf: dict, snap: Snapshot, cfg: Config, provider=None, today:
 
 def guidance(rep: PortfolioReport, pf: dict, snap: Snapshot) -> list[str]:
     g: list[str] = []
-    lim = pf.get("limits") or {}
-    max_single = float(lim.get("max_single_name", 0.40))
-    max_beta = float(lim.get("max_btc_beta_exposure", 1.25))
+    pf = normalize_allocation(pf)
+    max_single = get_limit(pf, "max_single_name")     # None = no concentration limit
+    max_beta = get_limit(pf, "max_btc_beta_exposure")  # None = no beta limit
     nav = rep.nav or NAN
     for name, row in rep.weights.iterrows():
         if name in ("cash", "income"):
             continue
-        if row["weight"] > max_single:
+        if max_single is not None and row["weight"] > max_single:
             g.append(f"Concentration: {name} is {row['weight']*100:.0f}% of NAV (limit {max_single*100:.0f}%).")
-        if row["drift"] == row["drift"] and abs(row["drift"]) > 0.05:
+        if row["drift"] == row["drift"] and abs(row["drift"]) > 0.05:  # NaN drift (no target) is skipped
             g.append(f"Rebalance: {name} is {row['drift']*100:+.0f}pp vs target.")
     if "income" in rep.weights.index:
         row = rep.weights.loc["income"]
@@ -247,7 +328,7 @@ def guidance(rep: PortfolioReport, pf: dict, snap: Snapshot) -> list[str]:
             g.append(f"Rebalance: preferred income sleeve is {row['drift']*100:+.0f}pp vs target.")
     lev = rep.btc_equiv_usd / nav
     if lev == lev:
-        if lev > max_beta:
+        if max_beta is not None and lev > max_beta:
             g.append(f"BTC-beta exposure is {lev:.2f}x NAV (limit {max_beta:.2f}x). A 30% BTC drop is roughly a "
                      f"{lev*30:.0f}% portfolio drawdown. Consider trimming high-beta equity, overwriting calls or adding puts.")
         else:
