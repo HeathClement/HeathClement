@@ -276,7 +276,31 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
         ))
 
     # ---- 4. Income: preferreds ------------------------------------------
-    cov = tm.btc_coverage if tm else NAN
+    def coverage_check(p) -> tuple[float, list[str], str, int]:
+        """The issuer's BTC coverage for one preferred: (coverage, risk lines, invalidation text, score delta).
+        Uses that preferred's own issuer (Strategy for STRx, Strive for SATA/SATS)."""
+        cv, after, yrs = p.issuer_btc_coverage, p.issuer_pref_coverage_after_debt, p.issuer_dividend_coverage_years
+        risks, delta = [], 0
+        if _ok(cv):
+            if cv < 2:
+                risks.append(f"Invalidation already hit: {p.issuer}'s BTC covers its debt plus preferreds only {cv:.1f}x (under 2x).")
+                delta -= 15
+            elif cv < 3:
+                risks.append(f"{p.issuer}'s BTC covers debt plus preferreds {cv:.1f}x.")
+            if _ok(after) and after < 1.5:
+                risks.append(f"After paying debt, {p.issuer}'s BTC covers its preferreds {after:.1f}x.")
+            if p.issuer_stress_flag:
+                risks.append(f"In a 20-50% BTC drawdown, {p.issuer}'s coverage falls below 1.0x.")
+                delta -= 5
+            inval = f"BTC coverage falling under ~2x (now {cv:.1f}x)"
+        else:
+            inval = f"BTC coverage falling under ~2x (can't check yet: {p.issuer}'s debt or preferred totals are missing)"
+        if _ok(yrs):
+            risks.append(f"{p.issuer}'s cash and reserve cover {yrs:.1f} years of preferred dividends.")
+            if yrs < 1:
+                delta -= 5
+        return cv, risks, inval, delta
+
     income_gap = gap("income")
     prefs = [p for p in snap.prefs if _ok(p.current_yield) and not p.warnings]
     ranked = sorted(prefs, key=lambda p: (p.total_return_to_par_1y if p.rate_type == "variable" else p.current_yield)
@@ -295,7 +319,8 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
         spread = p.current_yield - rf
         score = 30 + spread * 250 + (max(-p.discount_to_par, 0) * 120 if p.rate_type == "variable" else 0)
         score += -12 if not p.cumulative else 0
-        score += -15 if _ok(cov) and cov < 2 else 0
+        cov, cov_risks, cov_inval, cov_delta = coverage_check(p)
+        score += cov_delta
         income_full = _ok(income_gap) and income_gap < -0.03   # only possible when an income target is set
         score += 8 if _ok(income_gap) and income_gap > 0.03 else (-30 if income_full else 0)
         score -= 8 * i
@@ -320,9 +345,12 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
             risks=["Dividends depend on the issuer's ability to raise capital or hold cash. A long BTC bear market strains that.",
                    *(["Variable rate can be cut once it trades back near par."] if p.rate_type == "variable" else []),
                    *(["Non-cumulative: a skipped dividend is gone for good."] if not p.cumulative else []),
-                   *([f"Issuer BTC covers senior claims only {cov:.1f}x."] if _ok(cov) and cov < 3 else []),
+                   *cov_risks,
                    "Perpetual: no maturity to pull you back to par."],
-            invalidation="Rate cut below market, dividend suspension, or BTC coverage falling under ~2x.",
+            invalidation=f"Rate cut below market, dividend suspension, or {cov_inval}.",
+            details={"issuer_btc_coverage": cov if _ok(cov) else None,
+                     "issuer_pref_coverage_after_debt": p.issuer_pref_coverage_after_debt if _ok(p.issuer_pref_coverage_after_debt) else None,
+                     "issuer_dividend_coverage_years": p.issuer_dividend_coverage_years if _ok(p.issuer_dividend_coverage_years) else None},
         ))
 
     # ---- 4b. Income-first goal --------------------------------------------
@@ -348,8 +376,12 @@ def suggest_moves(snap: Snapshot, cfg: Config, report=None, pf: dict | None = No
                                        f"{', '.join(f'{p.symbol} {p.current_yield*100:.1f}% (rank {p.seniority} at {p.issuer})' for p, _ in split)}.",
                                        "Mixing issuers (Strategy and Strive) and seniority spreads the dividend risk."],
                                   risks=["All of these depend on bitcoin treasury companies; a deep BTC bear market is the shared risk.",
-                                         "Variable rates can be cut; prices can fall below what you paid."],
-                                  invalidation="BTC coverage of the issuers' obligations falling sharply, or a rate cut."))
+                                         "Variable rates can be cut; prices can fall below what you paid.",
+                                         *sorted({r for q, _ in split for r in coverage_check(q)[1]})],
+                                  invalidation="Any issuer's BTC coverage falling under ~2x ("
+                                               + ", ".join(f"{q.issuer} {q.issuer_btc_coverage:.1f}x" if _ok(q.issuer_btc_coverage)
+                                                           else f"{q.issuer} unknown" for q in {q.issuer: q for q, _ in split}.values())
+                                               + "), or a rate cut."))
             tgt_m = _f_or_nan(goals.get("income_target_monthly"))
             if _ok(tgt_m) and tgt_m > 0:
                 gap_yr = tgt_m * 12 - cur_income

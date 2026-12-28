@@ -76,7 +76,12 @@ def option_view(p: Provider, cfg: Config, sym: str, expiry: str | None = None,
 
 
 def build_snapshot(p: Provider, cfg: Config, with_options: bool = True,
-                   today: dt.date | None = None) -> Snapshot:
+                   today: dt.date | None = None, store="auto") -> Snapshot:
+    """`store`: a fundamentals.FundamentalsStore with fetched treasury data, None for config only,
+    or "auto" (the saved store for live data, config only for the demo)."""
+    from . import fundamentals as F
+    if store == "auto":
+        store = F.FundamentalsStore() if p.name == "live" else None
     syms = list(cfg.instruments)
     errors: list[str] = []
     quotes = p.quotes(syms)
@@ -98,11 +103,35 @@ def build_snapshot(p: Provider, cfg: Config, with_options: bool = True,
 
     btc_px = A._num(quotes.get("BTC", {}).get("price"))
     treasury = {}
+    resolved = {}
     for s in cfg.by_kind("treasury_equity"):
+        resolved[s] = F.resolve(s, cfg, store, today)
         if "error" not in quotes.get(s, {"error": 1}):
-            treasury[s] = A.treasury_metrics(s, cfg.inst(s), quotes[s], btc_px)
+            treasury[s] = A.treasury_metrics(s, cfg.inst(s), quotes[s], btc_px, resolved[s], today)
 
     prefs = A.preferred_table(cfg, quotes)
+    for pm in prefs:  # each preferred carries its own issuer's coverage and its series size
+        t = treasury.get(pm.issuer)
+        if t:
+            pm.issuer_btc_coverage = t.btc_coverage
+            pm.issuer_pref_coverage_after_debt = t.pref_coverage_after_debt
+            pm.issuer_dividend_coverage_years = t.dividend_coverage_years
+            pm.issuer_stress_flag = t.stress_flag
+        ser = resolved.get(pm.issuer, {}).get("series", {}).get(pm.symbol)
+        if ser:
+            if ser["shares"] is not None and ser["shares"].value is not None:
+                pm.shares_outstanding = float(ser["shares"].value)
+            if ser["notional"] is not None:
+                pm.notional_usd = ser["notional"]
+            if ser["annual_dividends"] is not None:
+                pm.annual_dividends_usd = ser["annual_dividends"]
+
+    # Stale warnings: preferreds keep their config as_of check; treasury issuers are judged
+    # field by field (BTC holdings > 7 days, balance sheet > 100 days, or missing).
+    stale = [x for x in cfg.stale_items(today) if cfg.inst(x[0]).get("kind") != "treasury_equity"]
+    for s, t in treasury.items():
+        for f in t.stale_fields:
+            stale.append((f"{s} {f['field']}", f["as_of"] or "missing", f["age"]))
 
     vol: dict[str, OptionView] = {}
     if with_options:
@@ -123,7 +152,7 @@ def build_snapshot(p: Provider, cfg: Config, with_options: bool = True,
         treasury=treasury,
         prefs=prefs,
         vol=vol,
-        stale=cfg.stale_items(today),
+        stale=stale,
         errors=errors,
         history=hist,
     )
@@ -262,6 +291,13 @@ def scan(snap: Snapshot, hist: dict[str, pd.Series], cfg: Config) -> list[Signal
 
     # Credit cushion
     for s, t in snap.treasury.items():
+        if t.stress_flag:
+            worst = min((r["btc_move"] for r in t.stress
+                         if any(v == v and v < 1.0 for v in (r["btc_coverage"], r["pref_coverage_after_debt"]))),
+                        default=None)
+            add(s, "credit", -1, f"{s} preferreds under-covered if BTC falls {abs(worst)*100:.0f}%",
+                f"At BTC −{abs(worst)*100:.0f}% (${t.btc_price*(1+worst):,.0f}), the issuer's BTC would no longer cover "
+                "its debt plus preferreds 1:1 (or what's left after debt wouldn't cover the preferreds).")
         if t.btc_coverage == t.btc_coverage and t.btc_coverage < 3:
             add(s, "credit", -2 if t.btc_coverage < 2 else -1,
                 f"{s} BTC covers senior claims only {t.btc_coverage:.1f}x",

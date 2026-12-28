@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .. import assistant as AI
 from .. import era as E
+from .. import fundamentals as F
 from .. import options as O
 from ..config import USER_PATHS, Config, load_config, read_text, write_text
 from ..data import Provider, make_provider
@@ -72,6 +73,8 @@ class State:
         self.portfolio_path = Path(portfolio_path)
         self.lock = threading.Lock()
         self.era_cache = E.EraCache()
+        self.fund = F.FundamentalsStore() if not demo else None
+        self.fund_running = False
         self.last_push: dict | None = None
         self.push_error: str | None = None
         self._reload()
@@ -88,9 +91,42 @@ class State:
             if force:
                 self.p.refresh()
             if force or self.snap is None or time.time() - self.snap_t > ttl:
-                self.snap = build_snapshot(self.p, self.cfg)
+                self.snap = build_snapshot(self.p, self.cfg, store=self.fund)
                 self.snap_t = time.time()
             return self.snap
+
+    def sec_client(self) -> "F.SecClient":
+        return F.SecClient(str(self.cfg.settings.get("sec_user_agent") or ""))
+
+    def refresh_fundamentals(self) -> dict:
+        if self.fund is None:
+            return {"errors": ["Demo mode: treasury data comes from config only."], "last_run": None}
+        if self.fund_running:
+            return {"errors": ["A refresh is already running."], "last_run": self.fund.data.get("last_run")}
+        self.fund_running = True
+        try:
+            res = self.fund.refresh(self.sec_client)
+        finally:
+            self.fund_running = False
+        with self.lock:
+            self.snap = None  # recompute with the new figures
+        return res
+
+    def start_scheduler(self, every_hours: float = 24):
+        """Refresh treasury fundamentals at startup when due, then once a day."""
+        if self.fund is None:
+            return
+
+        def loop():
+            while True:
+                try:
+                    if self.fund.due(every_hours):
+                        self.refresh_fundamentals()
+                except Exception:
+                    pass
+                time.sleep(3600)
+
+        threading.Thread(target=loop, daemon=True, name="fundamentals-refresh").start()
 
     def era_settings(self) -> dict:
         return {**{"enabled": True, "url": E.DEFAULT_URL, "import_holdings": True, "use_bank_cash": True,
@@ -148,6 +184,7 @@ def clean_goals(g) -> dict:
 def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: str = "portfolio.yaml") -> FastAPI:
     st = State(cfg_path, demo, portfolio_path)
     app = FastAPI(title="btcterm", docs_url=None, redoc_url=None)
+    app.state.st = st
 
     def compute(refresh: bool = False, era_refresh: bool = False) -> dict:
         snap = st.snapshot(force=refresh)
@@ -376,6 +413,23 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
         chats.delete(cid)
         return {"ok": True}
 
+    # ---- treasury fundamentals ---------------------------------------------
+    @app.get("/api/fundamentals")
+    def fundamentals():
+        data = st.fund.data if st.fund else {"issuers": {}, "last_run": None, "errors": []}
+        out = {"last_run": data.get("last_run"), "errors": data.get("errors", []), "running": st.fund_running,
+               "demo": st.fund is None, "user_agent_set": "@" in str(st.cfg.settings.get("sec_user_agent") or ""),
+               "issuers": {}}
+        for sym in F.ISSUERS:
+            if sym in st.cfg.instruments:
+                r = F.resolve(sym, st.cfg, st.fund)
+                out["issuers"][sym] = {"provenance": F.provenance(r), "stale": F.stale_fields(sym, r)}
+        return JSONResponse(clean(out))
+
+    @app.post("/api/fundamentals/refresh")
+    def fundamentals_refresh():
+        return JSONResponse(clean(st.refresh_fundamentals()))
+
     # ---- Era link ----------------------------------------------------------
     @app.get("/api/era")
     def era_status():
@@ -576,7 +630,8 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
     @app.get("/api/settings")
     def get_settings():
         out = {"path": str(user_cfg_path().resolve()), "risk_free_rate": st.cfg.risk_free,
-               "btc_options_source": st.cfg.settings.get("btc_options_source", "deribit"), "instruments": []}
+               "btc_options_source": st.cfg.settings.get("btc_options_source", "deribit"),
+               "sec_user_agent": st.cfg.settings.get("sec_user_agent") or "", "instruments": []}
         for s, d in st.cfg.instruments.items():
             fields = EDITABLE.get(d.get("kind"), [])
             if fields:
@@ -592,6 +647,8 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
         sett = cur.setdefault("settings", {})
         if body.get("risk_free_rate") not in (None, ""):
             sett["risk_free_rate"] = float(body["risk_free_rate"])
+        if "sec_user_agent" in body:
+            sett["sec_user_agent"] = str(body.get("sec_user_agent") or "").strip()
         if body.get("btc_options_source") in ("deribit", "ibit"):
             sett["btc_options_source"] = body["btc_options_source"]
         inst = cur.setdefault("instruments", {})
@@ -798,6 +855,7 @@ def _run(cfg_path, demo, portfolio_path, host, port, open_browser, window):
         log.parent.mkdir(parents=True, exist_ok=True)
         sys.stdout = sys.stderr = open(log, "a", buffering=1, encoding="utf-8", errors="replace")
     app = create_app(cfg_path, demo, portfolio_path)
+    app.state.st.start_scheduler()
     if open_browser:
         threading.Timer(1.2, show).start()
     print(f"btcterm app running at {url}  (Ctrl+C to stop)")

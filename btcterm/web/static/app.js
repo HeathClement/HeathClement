@@ -110,7 +110,7 @@
 
     const notes = [];
     if (S.source === "demo") notes.push(["warn", "demo", "You're viewing synthetic demo data. Restart without --demo for live prices."]);
-    if (S.stale.length) notes.push(["warn", "stale", `Inputs may be out of date: ${S.stale.map(x => `${x.symbol} (${x.age}d)`).join(", ")}. Update BTC holdings and dividend rates in Settings.`]);
+    if (S.stale.length) notes.push(["warn", "stale", `Inputs may be out of date: ${S.stale.map(x => x.age == null ? `${x.symbol.replace(/_/g, " ")} (missing)` : `${x.symbol.replace(/_/g, " ")} (${x.age}d)`).join(", ")}. Refresh treasury data on the Markets page, or add a manual value in Settings.`]);
     S.errors.slice(0, 4).forEach((e, i) => notes.push(["err", "e" + i + e, e]));
     $("#banner").replaceChildren(...notes.filter(n => !ui.dismissed.has(n[1])).map(([k, id, msg]) =>
       h("div", { class: "notice" + (k === "err" ? " err" : "") }, h("span", null, k === "err" ? "✕" : "⚠"), h("span", null, msg),
@@ -236,6 +236,63 @@
           sigs)));
   }
 
+  // ---------- treasury fundamentals ----------
+  const FIELD_LABEL = { btc_holdings: "BTC held", shares_outstanding: "Shares outstanding", debt_usd: "Debt",
+    cash_usd: "Cash", reserve_usd: "Dividend / USD reserve", preferred_notional_usd: "Preferred notional",
+    annual_preferred_dividends_usd: "Preferred dividends / yr" };
+  const LIMITS = { btc_holdings: 7 };
+  function provCell(f, key) {
+    // value + where it came from + how old; stale and manual values are labelled, missing is never shown as 0
+    if (!f || f.value == null) return h("span", { class: "neg small" }, "missing");
+    const limit = LIMITS[key] ?? 100;
+    const stale = f.source !== "price feed (Yahoo)" && (f.age_days == null || f.age_days > limit);
+    const v = key === "btc_holdings" ? Math.round(f.value).toLocaleString() + " ₿" : key === "shares_outstanding" ? Math.round(f.value).toLocaleString() : usd(f.value);
+    return h("span", { title: [f.source, f.note, f.url].filter(Boolean).join("\n") },
+      v, h("span", { class: "muted small" }, ` · ${f.as_of || "date?"}`),
+      stale ? h("span", { class: "era-badge", style: "color:var(--warning)" }, f.age_days == null ? "no date" : `${f.age_days}d old`) : null,
+      f.manual ? h("span", { class: "era-badge" }, "manual") : null);
+  }
+  const covTxt = v => ok(v) ? v.toFixed(2) + "×" : "—";
+  const covCls = v => !ok(v) ? "" : v < 1 ? "neg" : v < 2 ? "" : "pos";
+
+  function treasuryCard(t) {
+    const P = t.provenance || {};
+    const stressRows = (t.stress || []).filter(r => ok(r.btc_coverage) || ok(r.pref_coverage_after_debt));
+    const refresh = h("button", { class: "ghost small", type: "button", onclick: async () => {
+      refresh.disabled = true; refresh.textContent = "Fetching from SEC…";
+      try { const r = await api("/api/fundamentals/refresh", { method: "POST" });
+        if (r.errors?.length) alert("Refreshed with warnings:\n\n" + r.errors.slice(0, 8).join("\n"));
+        await load(true);
+      } catch (e) { alert(e.message); refresh.disabled = false; refresh.textContent = "Refresh data"; }
+    } }, "Refresh data");
+    return card(t.symbol + " treasury", refresh,
+      h("div", { class: "big" }, ok(t.mnav) ? t.mnav.toFixed(2) + "×" : "—", h("span", { class: "muted small" }, "  mNAV"),
+        h("span", { class: "muted small" }, ok(t.ev_mnav) ? `   EV-mNAV ${t.ev_mnav.toFixed(2)}×` : "")),
+      h("p", { class: "muted small", style: "margin:2px 0 12px" }, ok(t.mnav) ? (t.mnav < 1
+        ? `Market cap is ${pct(1 - t.mnav, 0)} below the BTC it holds.`
+        : `Investors pay a ${pct(t.mnav - 1, 0)} premium over its BTC.`) : "Share count unknown."),
+      h("dl", { class: "kv" },
+        h("dt", null, "BTC ÷ (debt + preferred)"), h("dd", { class: covCls(t.btc_coverage) }, covTxt(t.btc_coverage)),
+        h("dt", null, "Preferreds covered after debt"), h("dd", { class: covCls(t.pref_coverage_after_debt) }, covTxt(t.pref_coverage_after_debt)),
+        h("dt", null, "Dividends covered by cash + reserve"), h("dd", null, ok(t.dividend_coverage_years) ? `${t.dividend_coverage_years.toFixed(1)} years` : "—"),
+        h("dt", null, "BTC NAV"), h("dd", null, usd(t.btc_nav)),
+        h("dt", null, "Market cap"), h("dd", null, usd(t.market_cap)),
+        h("dt", null, "Sats per share"), h("dd", null, ok(t.sats_per_share) ? Math.round(t.sats_per_share).toLocaleString() : "—"),
+        h("dt", null, "BTC price where mNAV = 1"), h("dd", null, "$" + px(t.implied_btc_price))),
+      stressRows.length ? h("div", { style: "margin-top:12px" },
+        h("div", { class: "muted small", style: "margin-bottom:4px" }, "If BTC falls" + (t.stress_flag ? "  ⚠ coverage drops below 1.0×" : "")),
+        table([{ label: "BTC", l: true, f: r => `${spct(r.btc_move, 0)} ($${px(r.btc_price)})` },
+               { label: "BTC ÷ (debt + pref)", f: r => h("span", { class: covCls(r.btc_coverage) }, covTxt(r.btc_coverage)) },
+               { label: "Pref after debt", f: r => h("span", { class: covCls(r.pref_coverage_after_debt) }, covTxt(r.pref_coverage_after_debt)) }], stressRows)) : null,
+      h("details", { style: "margin-top:12px" }, h("summary", null, "Data sources & dates"),
+        h("dl", { class: "kv", style: "margin-top:8px" },
+          Object.keys(FIELD_LABEL).map(k => [h("dt", null, FIELD_LABEL[k]), h("dd", null, provCell(P[k], k))]),
+          Object.entries(P.series || {}).map(([sname, v]) => [
+            h("dt", null, `${sname} shares · rate`),
+            h("dd", null, provCell(v.shares, "shares_outstanding"), "  ", v.rate?.value != null ? h("span", { title: v.rate.source }, pct(v.rate.value, 2) + (v.rate.as_of ? ` (from ${v.rate.as_of})` : "")) : h("span", { class: "neg small" }, "rate missing"))])),
+        (t.notes || []).map(n => h("p", { class: "muted small", style: "margin:8px 0 0" }, n))));
+  }
+
   // ---------- markets ----------
   function pageMarkets() {
     const syms = Object.keys(S.instruments);
@@ -251,21 +308,7 @@
       { label: "RSI", f: r => num(r.t.rsi14, 0) }, { label: "Off high", f: r => signed(r.t.drawdown, 0) },
     ], rows);
 
-    const tcards = Object.values(S.treasury).map(t => card(t.symbol + " treasury", "as of " + t.as_of,
-      h("div", { class: "big" }, ok(t.mnav) ? t.mnav.toFixed(2) + "×" : "—", h("span", { class: "muted small" }, "  mNAV")),
-      h("p", { class: "muted small", style: "margin:2px 0 12px" }, ok(t.mnav) ? (t.mnav < 1
-        ? `Market cap is ${pct(1 - t.mnav, 0)} below the BTC it holds.`
-        : `Investors pay a ${pct(t.mnav - 1, 0)} premium over its BTC.`) : "Set the share count in Settings."),
-      h("dl", { class: "kv" },
-        h("dt", null, "BTC held"), h("dd", null, t.btc_holdings?.toLocaleString() + " ₿"),
-        h("dt", null, "BTC NAV"), h("dd", null, usd(t.btc_nav)),
-        h("dt", null, "Market cap"), h("dd", null, usd(t.market_cap)),
-        h("dt", null, "EV / BTC NAV"), h("dd", null, ok(t.ev_mnav) ? t.ev_mnav.toFixed(2) + "×" : "needs debt + pref in Settings"),
-        h("dt", null, "Sats per share"), h("dd", null, ok(t.sats_per_share) ? Math.round(t.sats_per_share).toLocaleString() : "—"),
-        h("dt", null, "BTC price where mNAV = 1"), h("dd", null, "$" + px(t.implied_btc_price)),
-        h("dt", null, "Unrealized BTC P&L"), h("dd", { class: cls(t.unrealized_pnl) }, usd(t.unrealized_pnl)),
-        h("dt", null, "BTC ÷ (debt + preferred)"), h("dd", null, ok(t.btc_coverage) ? t.btc_coverage.toFixed(1) + "×" : "—"))));
-
+    const tcards = Object.values(S.treasury).map(treasuryCard);
     const volRows = Object.entries(S.vol).map(([s, v]) => ({ s, ...v }));
     const vt = table([
       { label: "Underlying", l: true, f: r => h("span", { class: "sym" }, r.s) }, { label: "Expiry", k: "expiry" }, { label: "DTE", k: "dte" },
@@ -301,6 +344,11 @@
       { label: "Spread", f: p => ok(p.spread_bps) ? Math.round(p.spread_bps).toLocaleString() + "bp" : "—" },
       { label: "1y return if back to par", f: p => signed(p.total_return_to_par_1y) },
       { label: "Conv. premium", f: p => ok(p.conversion_premium) ? pct(p.conversion_premium, 0) : "" },
+      { label: "Issuer BTC cover", f: p => h("span", { class: covCls(p.issuer_btc_coverage), title: "Issuer's BTC ÷ (debt + preferreds)" },
+          covTxt(p.issuer_btc_coverage), p.issuer_stress_flag ? h("span", { class: "warn-ico", title: "Below 1.0× if BTC falls 20-50%" }, " ⚠") : null) },
+      { label: "After debt", f: p => h("span", { class: covCls(p.issuer_pref_coverage_after_debt) }, covTxt(p.issuer_pref_coverage_after_debt)) },
+      { label: "Div. cover", f: p => ok(p.issuer_dividend_coverage_years) ? p.issuer_dividend_coverage_years.toFixed(1) + " yrs" : "—" },
+      { label: "Notional", f: p => ok(p.notional_usd) ? usd(p.notional_usd) : "—" },
     ], P));
     const warn = P.flatMap(p => p.warnings.map(w => h("div", { class: "notice", style: "margin:0 0 10px" }, "⚠ ", h("span", null, `${p.symbol}: ${w}`))));
     const incomeMoves = S.moves.filter(m => m.kind === "income" || (m.kind === "rebalance" && m.instrument.includes("→")));
@@ -749,6 +797,7 @@
     const LABEL = { btc_holdings: "BTC held", shares_outstanding: "Shares outstanding (blank = from feed)", debt_usd: "Debt ($)",
       preferred_notional_usd: "Preferred notional ($)", cash_usd: "Cash ($)", as_of: "As of", rate: "Dividend rate (%)", yahoo: "Feed ticker" };
     const rf = h("input", { type: "number", step: "any", value: +(D.risk_free_rate * 100).toFixed(3) });
+    const ua = h("input", { type: "text", value: D.sec_user_agent || "", placeholder: "Your name and email, e.g. Jane Doe jane@example.com" });
     const src = h("select", null, [["deribit", "Deribit (BTC options)"], ["ibit", "IBIT ETF options (proxy)"]].map(([v, l]) => h("option", { value: v, selected: D.btc_options_source === v }, l)));
     const cards = D.instruments.map(it => card(it.symbol, it.name, h("div", { class: "form-grid" }, Object.entries(it.values).map(([k, v]) =>
       h("label", null, LABEL[k] || k, h("input", {
@@ -765,7 +814,7 @@
       });
       try {
         const r = await api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ risk_free_rate: +rf.value / 100, btc_options_source: src.value,
+          body: JSON.stringify({ risk_free_rate: +rf.value / 100, btc_options_source: src.value, sec_user_agent: ua.value.trim(),
             instruments: Object.entries(by).map(([symbol, values]) => ({ symbol, values })) }) });
         msg.textContent = "Saved to " + r.path + ". Reloading data…";
         await load(true);
@@ -775,7 +824,9 @@
       await updateCard(),
       await aiSettingsCard(),
       await eraSettingsCard(),
-      card("General", D.path, h("div", { class: "form-grid" }, h("label", null, "Risk-free rate (%)", rf), h("label", null, "BTC options source", src))),
+      card("General", D.path, h("div", { class: "form-grid" }, h("label", null, "Risk-free rate (%)", rf), h("label", null, "BTC options source", src)),
+        h("div", { class: "form-grid", style: "grid-template-columns:1fr;margin-top:12px" },
+          h("label", null, "SEC contact for treasury data (required by the SEC: your name and email; sent only to sec.gov)", ua))),
       h("div", { class: "grid g2" }, cards),
       h("div", { class: "row-actions" }, h("button", { class: "primary", type: "button", onclick: save }, "Save settings"), msg)));
   }

@@ -14,6 +14,9 @@ settings:
   cache_ttl_seconds: 60
   refresh_seconds: 300        # TUI auto-refresh; 0 disables
   btc_options_source: deribit  # deribit | ibit  (ibit = BTC proxy via IBIT ETF options)
+  # Treasury data (BTC holdings, debt, preferreds, cash) is fetched daily from SEC EDGAR.
+  # The SEC requires a User-Agent with your name and a contact email, e.g. "Jane Doe jane@example.com".
+  sec_user_agent: ""
 
 # Era (era.app) link: bank cash, cash flow and brokerage holdings in; your
 # terminal portfolio out. The API key lives in ~/.btcterm/secrets.json, not here.
@@ -42,6 +45,13 @@ instruments:
     preferred_notional_usd: null  # UPDATE: sum of STRF/STRC/STRE/STRK/STRD notional
     cash_usd: 3680000000          # USD reserve
     as_of: "2026-12-15"
+    # The values above are a fallback: the SEC fetch replaces them, field by field.
+    # reserve_in_cash: true          # the USD Reserve is part of cash (don't add it twice)
+    # other_preferred_notional_usd: 0  # e.g. STRE (euro), which isn't tracked by series
+    # overrides:                     # manual values that win over everything (shown as manual)
+    #   debt_usd: {value: 8200000000, as_of: "2026-12-01", note: "Q3 10-Q, principal not book"}
+    #   "pref_shares:STRC": {value: 40000000, as_of: "2026-12-15"}
+    #   "rate:STRC": {value: 0.12, as_of: "2027-01-01"}
 
   ASST:
     kind: treasury_equity

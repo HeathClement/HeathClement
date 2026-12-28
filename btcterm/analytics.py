@@ -106,6 +106,9 @@ def tech_snapshot(sym: str, s: pd.Series, btc: pd.Series | None, crypto: bool = 
 # Bitcoin treasury companies
 # ---------------------------------------------------------------------------
 
+STRESS_MOVES = (-0.20, -0.35, -0.50)
+
+
 @dataclass
 class TreasuryMetrics:
     symbol: str
@@ -120,32 +123,104 @@ class TreasuryMetrics:
     sats_per_share: float
     implied_btc_price: float    # BTC price at which mNAV would be 1.0
     unrealized_pnl: float
-    btc_coverage: float         # BTC NAV / (debt + preferred) - credit cushion for the preferreds
+    btc_coverage: float         # BTC NAV / (debt + preferred): credit cushion for the preferreds
     as_of: str
     notes: list[str] = field(default_factory=list)
+    debt_usd: float = NAN
+    preferred_notional_usd: float = NAN
+    cash_usd: float = NAN
+    reserve_usd: float = NAN
+    annual_preferred_dividends_usd: float = NAN
+    pref_coverage_after_debt: float = NAN   # (BTC NAV - debt) / preferred: what's left for preferreds once debt is paid
+    dividend_coverage_years: float = NAN    # (cash + reserve) / annual preferred dividends
+    stress: list[dict] = field(default_factory=list)   # coverage at BTC -20/-35/-50%
+    stress_flag: bool = False                          # any coverage < 1.0x in the stress cases
+    provenance: dict = field(default_factory=dict)
+    stale_fields: list[dict] = field(default_factory=list)
 
 
-def treasury_metrics(sym: str, inst: dict, quote: dict, btc_price: float) -> TreasuryMetrics:
+def coverage(btc_nav: float, debt: float, pref: float, cash: float = NAN, reserve: float = NAN,
+             annual_divs: float = NAN, reserve_in_cash: bool = True) -> dict:
+    """The coverage math on its own (no I/O), so it can be checked by hand.
+
+    btc_coverage            = btc_nav / (debt + pref)              needs both debt and pref
+    pref_coverage_after_debt = (btc_nav - debt) / pref             needs both
+    dividend_coverage_years = (cash + reserve) / annual_divs       reserve not added twice when it's held in cash
+    """
+    def ok(x):
+        return isinstance(x, (int, float)) and math.isfinite(x)
+
+    out = {"btc_coverage": NAN, "pref_coverage_after_debt": NAN, "dividend_coverage_years": NAN}
+    if ok(btc_nav) and ok(debt) and ok(pref) and debt + pref > 0:
+        out["btc_coverage"] = btc_nav / (debt + pref)
+    if ok(btc_nav) and ok(debt) and ok(pref) and pref > 0:
+        out["pref_coverage_after_debt"] = (btc_nav - debt) / pref
+    if ok(annual_divs) and annual_divs > 0 and (ok(cash) or ok(reserve)):
+        c = cash if ok(cash) else 0.0
+        r = reserve if ok(reserve) else 0.0
+        liquid = max(c, r) if reserve_in_cash else c + r
+        out["dividend_coverage_years"] = liquid / annual_divs
+    return out
+
+
+def treasury_metrics(sym: str, inst: dict, quote: dict, btc_price: float, resolved: dict | None = None,
+                     today=None) -> TreasuryMetrics:
+    """`resolved` comes from fundamentals.resolve() (fetched + manual values with provenance).
+    Without it, the plain config values are used."""
+    from . import fundamentals as F
+
+    if resolved is None:
+        resolved = {k: F._cfg_fact(inst, k) for k in ("btc_holdings", "shares_outstanding", "debt_usd", "cash_usd",
+                                                        "reserve_usd", "preferred_notional_usd",
+                                                        "annual_preferred_dividends_usd")}
+        resolved["series"] = {}
+        resolved["reserve_in_cash"] = bool(inst.get("reserve_in_cash", True))
+
+    def val(key):
+        f = resolved.get(key)
+        return _num(f.value) if f is not None else NAN
+
     notes = []
     price = _num(quote.get("price"))
-    shares = _num(inst.get("shares_outstanding"))
+    shares = val("shares_outstanding")
+    shares_from_feed = False
     if not shares > 0:
         shares = _num(quote.get("shares_outstanding"))
-        if not shares > 0:
+        shares_from_feed = shares > 0
+        if not shares_from_feed:
             notes.append("share count unavailable: set shares_outstanding in config")
     mcap = price * shares
-    holdings = _num(inst.get("btc_holdings"))
+    holdings = val("btc_holdings")
     nav = holdings * btc_price
-    debt = _num(inst.get("debt_usd"))
-    pref = _num(inst.get("preferred_notional_usd"))
-    cash = _num(inst.get("cash_usd"))
+    debt, pref, cash = val("debt_usd"), val("preferred_notional_usd"), val("cash_usd")
+    reserve, divs = val("reserve_usd"), val("annual_preferred_dividends_usd")
+
     ev_mnav = NAN
     if debt == debt and pref == pref:
         ev = mcap + debt + pref - (cash if cash == cash else 0.0)
         ev_mnav = ev / nav if nav else NAN
+        if cash != cash:
+            notes.append("EV-mNAV counts cash as $0: cash isn't known")
     else:
-        notes.append("EV-mNAV needs debt_usd and preferred_notional_usd in config")
-    senior = (debt if debt == debt else 0.0) + (pref if pref == pref else 0.0)
+        missing = [n for n, v in (("debt", debt), ("preferred notional", pref)) if v != v]
+        notes.append(f"EV-mNAV and BTC coverage need {' and '.join(missing)} (refresh data or add a manual override)")
+
+    cov = coverage(nav, debt, pref, cash, reserve, divs, resolved.get("reserve_in_cash", True))
+    stress = []
+    for m in STRESS_MOVES:
+        c = coverage(nav * (1 + m), debt, pref)
+        stress.append({"btc_move": m, "btc_price": btc_price * (1 + m), **{k: c[k] for k in ("btc_coverage", "pref_coverage_after_debt")}})
+    flag = any(v == v and v < 1.0 for row in stress for v in (row["btc_coverage"], row["pref_coverage_after_debt"]))
+
+    prov = F.provenance(resolved, today)
+    stale_list = F.stale_fields(sym, resolved, today)
+    if shares_from_feed:  # the price feed's share count stands in for a missing filing value
+        prov["shares_outstanding"] = {"value": shares, "as_of": None, "age_days": None, "source": "price feed (Yahoo)",
+                                      "manual": False, "note": "latest share count reported by the quote feed",
+                                      "url": "", "fetched_at": None}
+        stale_list = [f for f in stale_list if f["field"] != "shares_outstanding"]
+
+    btc_fact = resolved.get("btc_holdings")
     cost = _num(inst.get("btc_cost_basis_usd"))
     return TreasuryMetrics(
         symbol=sym,
@@ -160,9 +235,20 @@ def treasury_metrics(sym: str, inst: dict, quote: dict, btc_price: float) -> Tre
         sats_per_share=holdings / shares * 1e8 if shares > 0 else NAN,
         implied_btc_price=mcap / holdings if holdings else NAN,
         unrealized_pnl=nav - cost if cost == cost else NAN,
-        btc_coverage=nav / senior if senior > 0 else NAN,
-        as_of=str(inst.get("as_of", "")),
+        btc_coverage=cov["btc_coverage"],
+        as_of=(btc_fact.as_of if btc_fact and btc_fact.as_of else str(inst.get("as_of", ""))),
         notes=notes,
+        debt_usd=debt,
+        preferred_notional_usd=pref,
+        cash_usd=cash,
+        reserve_usd=reserve,
+        annual_preferred_dividends_usd=divs,
+        pref_coverage_after_debt=cov["pref_coverage_after_debt"],
+        dividend_coverage_years=cov["dividend_coverage_years"],
+        stress=stress,
+        stress_flag=flag,
+        provenance=prov,
+        stale_fields=stale_list,
     )
 
 
@@ -191,6 +277,13 @@ class PreferredMetrics:
     conversion_premium: float
     feed_name: str
     warnings: list[str] = field(default_factory=list)
+    issuer_btc_coverage: float = NAN            # issuer's BTC NAV / (debt + preferred)
+    issuer_pref_coverage_after_debt: float = NAN
+    issuer_dividend_coverage_years: float = NAN
+    issuer_stress_flag: bool = False            # coverage < 1.0x somewhere in the BTC -20/-35/-50% cases
+    shares_outstanding: float = NAN             # this series, from filings or a manual override
+    notional_usd: float = NAN
+    annual_dividends_usd: float = NAN
 
 
 def preferred_metrics(sym: str, inst: dict, quote: dict, rf: float, common_price: float = NAN) -> PreferredMetrics:

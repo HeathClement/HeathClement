@@ -1,0 +1,33 @@
+{
+  "cik": 1920406,
+  "entityName": "Strive, Inc.",
+  "facts": {
+    "dei": {
+      "EntityCommonStockSharesOutstanding": {
+        "label": "Entity Common Stock, Shares Outstanding",
+        "units": {
+          "shares": [
+            {"end": "2026-08-08", "val": 600000000, "accn": "0001628280-26-050001", "fy": 2026, "fp": "Q2", "form": "10-Q", "filed": "2026-08-12"},
+            {"end": "2026-11-07", "val": 700000000, "accn": "0001628280-26-070001", "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-11-12"},
+            {"end": "2026-11-07", "val": 300000000, "accn": "0001628280-26-070001", "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-11-12"}
+          ]
+        }
+      }
+    },
+    "us-gaap": {
+      "LongTermDebt": {
+        "units": {"USD": [
+          {"end": "2026-06-30", "val": 90000000, "accn": "0001628280-26-050001", "fy": 2026, "fp": "Q2", "form": "10-Q", "filed": "2026-08-12"},
+          {"end": "2026-09-30", "val": 120000000, "accn": "0001628280-26-070001", "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-11-12"}
+        ]}
+      },
+      "CashAndCashEquivalentsAtCarryingValue": {
+        "units": {"USD": [
+          {"end": "2026-09-30", "val": 85000000, "accn": "0001628280-26-070001", "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-11-12"},
+          {"end": "2026-09-30", "val": 85000000, "accn": "0001628280-26-070001", "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-11-12", "frame": "CY2026Q3I"}
+        ]}
+      },
+      "Revenues": {"units": {"USD": [{"end": "2026-09-30", "val": 1, "form": "8-K", "filed": "2026-11-12"}]}}
+    }
+  }
+}

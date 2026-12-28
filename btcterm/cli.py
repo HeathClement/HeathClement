@@ -48,6 +48,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("install-shortcut", help="Windows: add BTC Treasury Desk to the Start menu and desktop")
     sub.add_parser("update", help="download and install the latest version from GitHub")
     sub.add_parser("version", help="show the installed version")
+    fd = sub.add_parser("fundamentals", help="treasury data (BTC, debt, preferreds, cash) with sources and dates")
+    fd.add_argument("--refresh", action="store_true", help="fetch from SEC EDGAR now")
     sub.add_parser("tui", help="keyboard-driven terminal UI")
     sub.add_parser("dash", help="one-shot dashboard")
     sub.add_parser("quotes", help="prices, returns, vol, beta")
@@ -88,6 +90,37 @@ def main(argv: list[str] | None = None) -> int:
         from .web.server import run as run_app
         run_app(a.config, a.demo, getattr(a, "portfolio", "portfolio.yaml"), port=getattr(a, "port", 8765),
                 open_browser=not getattr(a, "no_browser", False), window=getattr(a, "window", False))
+        return 0
+    if cmd == "fundamentals":
+        from rich.table import Table
+        from . import fundamentals as F
+        cfg = load_config(a.config)
+        store = F.FundamentalsStore()
+        if a.refresh:
+            with console.status("Fetching from SEC EDGAR…"):
+                res = store.refresh(lambda: F.SecClient(str(cfg.settings.get("sec_user_agent") or "")))
+            for e in res["errors"]:
+                console.print(f"[yellow]! {e}[/]")
+        console.print(f"Last refresh: {store.data.get('last_run') or 'never'}")
+        for sym in F.ISSUERS:
+            r = F.resolve(sym, cfg, store)
+            t = Table(title=f"{sym} treasury data", title_justify="left")
+            for c in ("Field", "Value", "As of", "Age", "Source"):
+                t.add_column(c)
+            rows = [(k, r.get(k)) for k in ("btc_holdings", "shares_outstanding", "debt_usd", "cash_usd", "reserve_usd",
+                                             "preferred_notional_usd", "annual_preferred_dividends_usd")]
+            rows += [(f"{s} shares", v["shares"]) for s, v in r["series"].items()]
+            rows += [(f"{s} rate", v["rate"]) for s, v in r["series"].items()]
+            stale = {f["field"] for f in F.stale_fields(sym, r)}
+            for k, f in rows:
+                if f is None:
+                    t.add_row(k, "[red]missing[/]", "", "", "")
+                    continue
+                age = f.age_days()
+                t.add_row(k, f"{f.value:,.4g}" if isinstance(f.value, float) and f.value < 1 else f"{f.value:,.0f}",
+                          f.as_of or "?", ("[yellow]" if k in stale else "") + (f"{age}d" if age is not None else "?"),
+                          f.source + (" (manual)" if f.manual and "manual" not in f.source else ""))
+            console.print(t)
         return 0
     if cmd in ("update", "version"):
         from . import updater
