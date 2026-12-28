@@ -107,6 +107,32 @@ click **Test connection** and **Sync now**. The key is stored only on your compu
 up, the portfolio is shared to Era every time you save holdings, which you can turn off. To have
 brokerage positions sync on their own, connect your brokerage in Era: Era app → connect → Investments.
 
+## Treasury data (BTC held, debt, preferreds, cash)
+
+MSTR and ASST fundamentals are fetched **daily from SEC EDGAR** (and on demand with **Refresh data**
+on the Markets page, or `python -m btcterm fundamentals --refresh`). Each field keeps its source,
+the date it applies to, and when it was fetched. Set your SEC contact first, in
+**Settings → General** (e.g. `Jane Doe jane@example.com`); the SEC requires it.
+
+| Field | Strategy (MSTR) | Strive (ASST) |
+|---|---|---|
+| BTC held | weekly 8-K (10-Q backstop) | weekly 8-K table |
+| Shares outstanding | price feed | weekly 8-K (Class A + B) |
+| Debt | 10-Q: convertible notes' principal | 10-Q balance sheet |
+| Cash / reserve | weekly 8-K: USD Reserve + USD Cash | weekly 8-K |
+| Preferreds by series | STRC from 10-Q text; STRF/STRK/STRD/STRE from dividends paid ÷ coupon | weekly 8-K (SATA, SATS) |
+| Variable rates | STRC rate 8-K | SATA rate 8-K |
+
+If a fetch fails, the last good value is kept and shown with its age. Missing values stay
+"missing" and are never treated as $0. Warnings appear when BTC holdings are more than 7 days old
+or balance-sheet figures more than 100 days old. To fix a value by hand, add an `overrides:` entry
+under the instrument in `config.yaml` (see `default_config.yaml`); it's labelled manual everywhere.
+
+Coverage shown in the treasury cards, the preferreds table and the moves engine:
+- BTC ÷ (debt + preferreds), and preferreds covered after debt is paid.
+- Years of preferred dividends covered by cash plus reserve.
+- The same coverage at BTC −20 / −35 / −50%, flagged below 1.0×.
+
 ## Data sources
 
 * **Yahoo Finance** (via `yfinance`): equities, preferreds, BTC-USD spot, and listed options chains

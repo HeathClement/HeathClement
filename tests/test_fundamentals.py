@@ -1,5 +1,5 @@
 """Treasury fundamentals: parsers, coverage math, store fallback, failure handling.
-SEC responses come from tests/fixtures/sec (synthetic, modelled on the SEC's formats; see its README)."""
+Parsers run against real SEC EDGAR responses saved in tests/fixtures/sec/real (see its README)."""
 import datetime as dt
 import json
 import math
@@ -12,8 +12,8 @@ from btcterm import analytics as A
 from btcterm import fundamentals as F
 from btcterm.config import load_config
 
-FX = Path(__file__).parent / "fixtures" / "sec"
-TODAY = dt.date(2026, 12, 17)
+FX = Path(__file__).parent / "fixtures" / "sec" / "real"
+TODAY = dt.date(2026, 12, 28)
 
 
 def fx(name):
@@ -21,17 +21,22 @@ def fx(name):
     return json.loads(text) if name.endswith(".json") else text
 
 
-# ---- parsers -------------------------------------------------------------
+# ---- parsers on real filings ----------------------------------------------
 
-def test_companyfacts_latest_values_and_share_classes():
+def test_companyfacts_real_mstr():
+    got = F.parse_companyfacts(fx("companyfacts_mstr.json"), "now")
+    assert got["debt_usd"].value == 6_715_414_000 and got["debt_usd"].as_of == "2026-09-30"
+    assert got["cash_usd"].value == 2_501_456_000
+    assert got["btc_holdings"].value == 847_666 and "CryptoAssetNumberOfUnits" in got["btc_holdings"].source
+    assert "shares_outstanding" not in got     # Strategy doesn't tag a (single-class) share count
+
+
+def test_companyfacts_real_asst_ignores_stale_share_count():
     got = F.parse_companyfacts(fx("companyfacts_asst.json"), "now")
-    sh = got["shares_outstanding"]
-    assert sh.value == 1_000_000_000 and sh.as_of == "2026-11-07"   # Class A + Class B on the latest cover page
-    assert "2 share classes" in sh.note
-    assert got["debt_usd"].value == 120_000_000 and got["debt_usd"].as_of == "2026-09-30"
-    assert "book" in got["debt_usd"].note
-    assert got["cash_usd"].value == 85_000_000                     # duplicate rows counted once
-    assert got["cash_usd"].source.startswith("SEC 10-Q")
+    # the only tagged share count is from 2023; it must not be used as current
+    assert "shares_outstanding" not in got
+    assert got["cash_usd"].value == 285_405_000 and got["cash_usd"].as_of == "2026-09-30"
+    assert "debt_usd" not in got
 
 
 def test_companyfacts_schema_change_is_an_error_not_a_crash():
@@ -41,28 +46,61 @@ def test_companyfacts_schema_change_is_an_error_not_a_crash():
     assert F.parse_companyfacts({"facts": {"dei": "not-a-dict"}}, "now") == {}
 
 
-def test_8k_parsers():
-    t = F.html_to_text(fx("8k_asst_20261208.htm"))
-    assert F.parse_8k_btc_holdings(t) == (44210.0, "2026-12-07")
-    assert F.parse_8k_reserve(t, ["dividend reserve"]) == pytest.approx(50e6)
-    assert F.parse_rate_announcement(t, ["SATA"]) == (pytest.approx(0.13), "2026-12-16")
-    m = F.html_to_text(fx("8k_mstr_weekly.htm"))
-    assert F.parse_8k_btc_holdings(m) == (853500.0, "2026-12-14")
-    assert F.parse_8k_reserve(m, ["USD Reserve"]) == pytest.approx(3.68e9)
-    assert F.parse_rate_announcement(m, ["STRC", "Stretch"]) == (pytest.approx(0.12), "2027-01-01")
-    tbl = F.html_to_text(fx("table_style_8k.htm"))
-    assert F.parse_8k_btc_holdings(tbl) == (853500.0, None)
-    q = F.html_to_text(fx("10q_asst_20260930.htm"))
-    assert F.parse_preferred_shares(q, ["SATA"]) == 2_500_000
-    assert F.parse_preferred_shares(q, ["SATS"]) == 1_200_000
+def test_strategy_weekly_8k():
+    t = fx("mstr_8k_2026-12-21.txt")
+    assert F.parse_8k_btc_holdings(t) == (855_000.0, "2026-12-20")
+    reserve, usd_cash, d = F.parse_8k_reserve(t, ["USD Reserve"])
+    assert reserve == pytest.approx(3.66e9) and usd_cash == pytest.approx(1.08e9) and d == "2026-12-20"
+    facts = F.extract_from_text("MSTR", t, "8-K", "2026-12-21", "u", "now")
+    assert facts["cash_usd"].value == pytest.approx(4.74e9) and "USD Reserve" in facts["cash_usd"].note
+    # money spent *from* the reserve ("$9.0 million of the USD Reserve") is not the balance
+    assert F.parse_8k_reserve("used $9.0 million of the USD Reserve to fund interest", ["USD Reserve"]) is None
+
+
+def test_strategy_strc_rate_8k():
+    assert F.parse_rate_announcement(fx("mstr_8k_2026-12-16.txt"), ["STRC", "Stretch"]) == (pytest.approx(0.12), "2027-01-01")
+
+
+def test_strive_weekly_8k_table():
+    t = fx("asst_8k_2026-12-21.txt")
+    w = F.parse_weekly_table(t)
+    assert w["as_of"] == "2026-12-18" and w["btc_holdings"] == 44_350          # later column, not the prior week
+    assert w["cash_usd"] == 422_200_000                                         # "(in thousands)" scaled
+    assert w["class_a"] == 121_264_504 and w["class_b"] == 8_180_825 and w["common_total"] == 129_445_329
+    assert w["preferred"] == {"SATA": 14_030_176, "SATS": 7_177_904}
+    facts = F.extract_from_text("ASST", t, "8-K", "2026-12-21", "u", "now")
+    assert facts["shares_outstanding"].note == "Class A 121,264,504 + Class B 8,180,825"
+
+
+def test_strive_sata_rate_8k():
+    assert F.parse_rate_announcement(fx("asst_8k_2026-12-15.txt"), ["SATA"]) == (pytest.approx(0.135), "2027-01-01")
+
+
+def test_10q_text_real():
+    m = fx("mstr_10q_2026-09-30.txt")
+    principal, n = F.parse_convertible_principal(m)
+    assert n == 6 and principal == pytest.approx(1.01e9 + 1.50e9 + 0.80e9 + 2.00e9 + 0.6037e9 + 0.80e9)
+    assert F.parse_preferred_shares(m, ["STRC"]) == (83_900_000.0, "2026-10-25")
+    assert F.parse_dividends_paid(m, ["STRF", "STRC", "STRE", "STRK", "STRD"]) == {
+        "STRF": 32_099_000, "STRC": 301_874_000, "STRE": 22_048_000, "STRK": 28_041_000, "STRD": 35_061_000}
+    a = fx("asst_10q_2026-09-30.txt")
+    assert F.parse_balance_sheet_debt(a)[0] == 0.0 and "no debt" in F.parse_balance_sheet_debt(a)[1]
+    # one series' count is never read for another ("14,030,176 shares of SATA ... and 7,003,418 shares of SATS")
+    assert F.parse_preferred_shares(a, ["SATA"])[0] == 14_030_176
+    assert F.parse_preferred_shares(a, ["SATS"])[0] == 7_003_418
     assert F.parse_8k_btc_holdings("nothing to see") is None
     assert F.parse_rate_announcement("no rates here", ["SATA"]) is None
 
 
-# ---- fetch with a fake SEC -----------------------------------------------
+# ---- fetch with a fake SEC serving the saved responses ---------------------
+
+SAVED = {"0001193125-26-504333": "mstr_8k_2026-12-21.txt", "0001193125-26-498519": "mstr_8k_2026-12-16.txt",
+         "0001050446-26-000060": "mstr_10q_2026-09-30.txt", "0001628280-26-080533": "asst_8k_2026-12-21.txt",
+         "0001628280-26-079055": "asst_8k_2026-12-15.txt", "0001628280-26-071332": "asst_10q_2026-09-30.txt"}
+
 
 class FakeSec:
-    """Serves fixtures by URL; `fail` maps URL substrings to exceptions."""
+    """Serves the saved responses by URL; other documents 404. `fail` maps URL substrings to exceptions."""
 
     def __init__(self, fail=None):
         self.fail = fail or {}
@@ -73,34 +111,63 @@ class FakeSec:
         for k, exc in self.fail.items():
             if k in url:
                 raise exc
+        nm = "mstr" if "1050446" in url else "asst"
         if "companyfacts" in url:
-            return fx("companyfacts_asst.json")
+            return fx(f"companyfacts_{nm}.json")
         if "submissions" in url:
-            return fx("submissions_asst.json")
-        name = {"asst-20261208.htm": "8k_asst_20261208.htm", "asst-20261201.htm": "8k_asst_20261201.htm",
-                "asst-20260930.htm": "10q_asst_20260930.htm"}.get(url.rsplit("/", 1)[-1])
-        if not name:
-            raise F.FetchError(f"HTTP 404 for {url}")
-        return fx(name)
+            return fx(f"submissions_{nm}.json")
+        for acc, name in SAVED.items():
+            if acc.replace("-", "") in url:
+                return fx(name)
+        raise F.FetchError(f"HTTP 404 for {url}")
 
 
-def test_fetch_issuer_end_to_end():
+def test_fetch_issuer_end_to_end_asst():
     facts, errors = F.fetch_issuer("ASST", FakeSec())
-    assert facts["btc_holdings"].value == 44210 and facts["btc_holdings"].as_of == "2026-12-07"  # newest 8-K wins
-    assert "archives" in facts["btc_holdings"].url.lower() and "0001628280260900" in facts["btc_holdings"].url
-    assert facts["pref_shares:SATA"].value == 2_500_000 and facts["pref_shares:SATS"].value == 1_200_000
-    assert facts["rate:SATA"].value == pytest.approx(0.13) and facts["rate:SATA"].as_of == "2026-12-16"
-    assert facts["reserve_usd"].value == pytest.approx(50e6)
-    assert any("404" in e for e in errors)  # the one missing document is reported, the rest still parsed
+    v = {k: f.value for k, f in facts.items()}
+    assert v["btc_holdings"] == 44_350 and facts["btc_holdings"].as_of == "2026-12-18"   # weekly 8-K beats the 10-Q
+    assert v["cash_usd"] == 422_200_000 and facts["cash_usd"].as_of == "2026-12-18"
+    assert v["shares_outstanding"] == 129_445_329
+    assert v["pref_shares:SATA"] == 14_030_176 and v["pref_shares:SATS"] == 7_177_904   # 8-K (Dec 18) beats 10-Q (Oct 30)
+    assert v["rate:SATA"] == pytest.approx(0.135) and facts["rate:SATA"].as_of == "2027-01-01"
+    assert v["debt_usd"] == 0.0 and "no debt" in facts["debt_usd"].note
+    assert "archives" in facts["btc_holdings"].url.lower()
+    assert any("404" in e for e in errors)  # unsaved documents are reported, the rest still parsed
+
+
+def test_fetch_issuer_end_to_end_mstr():
+    facts, errors = F.fetch_issuer("MSTR", FakeSec())
+    v = {k: f.value for k, f in facts.items()}
+    assert v["btc_holdings"] == 855_000 and facts["btc_holdings"].as_of == "2026-12-20"
+    assert v["reserve_usd"] == pytest.approx(3.66e9) and v["cash_usd"] == pytest.approx(4.74e9)
+    assert v["debt_usd"] == pytest.approx(6.7137e9) and "principal" in facts["debt_usd"].note  # principal beats book value
+    assert v["pref_shares:STRC"] == 83_900_000 and v["rate:STRC"] == pytest.approx(0.12)
+    assert v["pref_divs_q:STRE"] == 22_048_000
 
 
 def test_one_failing_document_or_endpoint_does_not_stop_the_rest():
     facts, errors = F.fetch_issuer("ASST", FakeSec(fail={"companyfacts": F.FetchError("timed out: companyfacts")}))
-    assert "debt_usd" not in facts and facts["btc_holdings"].value == 44210
+    assert facts["btc_holdings"].value == 44_350
     assert any("companyfacts" in e and "timed out" in e for e in errors)
     facts, errors = F.fetch_issuer("ASST", FakeSec(fail={"submissions": F.FetchError("timed out")}))
-    assert facts["debt_usd"].value == 120e6 and "btc_holdings" not in facts
+    assert facts["cash_usd"].value == 285_405_000 and "btc_holdings" not in facts   # 10-Q values only
     assert any("BTC holdings not found" in e for e in errors)
+
+
+def test_resolve_real_strategy_preferreds():
+    store_facts, _ = F.fetch_issuer("MSTR", FakeSec())
+    store = F.FundamentalsStore(Path("/nonexistent/never-written.json"))
+    store.data = {"issuers": {}}
+    store.merge("MSTR", store_facts)
+    r = F.resolve("MSTR", load_config(), store)
+    s = r["series"]
+    assert s["STRC"]["notional"] == pytest.approx(8.39e9) and not s["STRC"]["derived"]
+    assert s["STRF"]["derived"] and s["STRF"]["notional"] == pytest.approx(32_099_000 * 4 / 0.10)
+    assert s["STRK"]["notional"] == pytest.approx(28_041_000 * 4 / 0.08)
+    assert r["extra_series"]["STRE"]["notional"] == pytest.approx(22_048_000 * 4 / 0.10)
+    total = r["preferred_notional_usd"]
+    assert total.value == pytest.approx(sum(v["notional"] for v in s.values()) + r["extra_series"]["STRE"]["notional"])
+    assert "STRE" in total.note
 
 
 # ---- SEC client: identification, throttling, timeouts --------------------
@@ -201,24 +268,22 @@ def test_missing_inputs_are_reported_not_zeroed():
 def test_store_keeps_last_good_values_and_flags_staleness(tmp_path, monkeypatch):
     store = F.FundamentalsStore(tmp_path / "f.json")
     store.refresh(lambda: FakeSec(), syms=("ASST",))
-    assert store.facts("ASST")["btc_holdings"].value == 44210
+    assert store.facts("ASST")["btc_holdings"].value == 44_350
     # next run: SEC down (timeouts everywhere) -> nothing is lost, errors recorded
     res = store.refresh(lambda: FakeSec(fail={"sec.gov": F.FetchError("timed out")}), syms=("ASST",))
-    assert res["errors"] and store.facts("ASST")["btc_holdings"].value == 44210
+    assert res["errors"] and store.facts("ASST")["btc_holdings"].value == 44_350
     # and a broken parser can't wipe data either
     monkeypatch.setattr(F, "fetch_issuer", lambda *a, **k: (_ for _ in ()).throw(KeyError("schema")))
     res = store.refresh(lambda: FakeSec(), syms=("ASST",))
-    assert any("KeyError" in e for e in res["errors"]) and store.facts("ASST")["btc_holdings"].value == 44210
+    assert any("KeyError" in e for e in res["errors"]) and store.facts("ASST")["btc_holdings"].value == 44_350
     # reload from disk; ages are computed from each field's own date
-    store2 = F.FundamentalsStore(tmp_path / "f.json")
-    cfg = load_config()
-    r = F.resolve("ASST", cfg, store2)
-    st = {f["field"]: f for f in F.stale_fields("ASST", r, dt.date(2026, 12, 12))}
-    assert "btc_holdings" not in st                          # holdings dated Dec 7: 5 days old is fine
-    st = {f["field"]: f for f in F.stale_fields("ASST", r, dt.date(2026, 12, 20))}
-    assert st["btc_holdings"]["age"] == 13 and st["btc_holdings"]["source"].startswith("SEC 8-K")  # > 7 days
-    st = {f["field"]: f for f in F.stale_fields("ASST", r, dt.date(2027, 3, 15))}
-    assert st["debt_usd"]["age"] > 100                      # balance sheet older than 100 days
+    r = F.resolve("ASST", load_config(), F.FundamentalsStore(tmp_path / "f.json"))
+    st = {f["field"]: f for f in F.stale_fields("ASST", r, dt.date(2026, 12, 22))}
+    assert "btc_holdings" not in st                          # holdings dated Dec 18: 4 days old is fine
+    st = {f["field"]: f for f in F.stale_fields("ASST", r, dt.date(2026, 12, 28))}
+    assert st["btc_holdings"]["age"] == 10 and st["btc_holdings"]["source"].startswith("SEC 8-K")  # > 7 days
+    st = {f["field"]: f for f in F.stale_fields("ASST", r, dt.date(2027, 3, 1))}
+    assert st["debt_usd"]["age"] > 100                       # balance sheet (Sep 30) older than 100 days
 
 
 def test_sec_unconfigured_is_reported_and_harmless(tmp_path):

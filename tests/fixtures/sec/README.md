@@ -1,12 +1,14 @@
 # SEC fixtures
 
-**Synthetic.** These were written by hand, modelled on the documented layout of the SEC
-`data.sec.gov` submissions and XBRL companyfacts JSON and on the wording Strategy and Strive
-use in their 8-Ks and 10-Qs. The development sandbox couldn't reach sec.gov when they were made.
+`real/` holds **real SEC EDGAR responses**, captured 2026-12-28 from data.sec.gov and
+www.sec.gov (public filings by Strategy Inc, CIK 1050446, and Strive, Inc., CIK 1920406):
 
-Replace them with captured responses (and keep the tests passing) once real responses are
-available:
+- `companyfacts_*.json`: XBRL companyfacts, trimmed to the concepts the parser reads
+  (structure unchanged).
+- `submissions_*.json`: the filing index, trimmed to the 40 most recent filings.
+- `*_8k_*.txt`, `*_10q_*.txt`: filing text after `fundamentals.html_to_text()`. The 10-Qs are
+  trimmed to the sections the parsers read: balance sheet, convertible notes, dividends paid, and
+  preferred shares outstanding.
 
-    python -m btcterm fundamentals --refresh   # with settings.sec_user_agent set
-
-Numbers here are illustrative, not real company figures.
+To refresh them, re-download with a User-Agent that includes a contact email, and keep the tests
+passing.

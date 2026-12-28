@@ -111,6 +111,8 @@
     const notes = [];
     if (S.source === "demo") notes.push(["warn", "demo", "You're viewing synthetic demo data. Restart without --demo for live prices."]);
     if (S.stale.length) notes.push(["warn", "stale", `Inputs may be out of date: ${S.stale.map(x => x.age == null ? `${x.symbol.replace(/_/g, " ")} (missing)` : `${x.symbol.replace(/_/g, " ")} (${x.age}d)`).join(", ")}. Refresh treasury data on the Markets page, or add a manual value in Settings.`]);
+    if (S.fundamentals?.live && !S.fundamentals.user_agent_set)
+      notes.push(["warn", "sec-ua", "Treasury data (BTC held, debt, preferreds, cash) refreshes daily from SEC filings once you add your SEC contact (name and email) in Settings → General. The SEC requires it."]);
     S.errors.slice(0, 4).forEach((e, i) => notes.push(["err", "e" + i + e, e]));
     $("#banner").replaceChildren(...notes.filter(n => !ui.dismissed.has(n[1])).map(([k, id, msg]) =>
       h("div", { class: "notice" + (k === "err" ? " err" : "") }, h("span", null, k === "err" ? "✕" : "⚠"), h("span", null, msg),

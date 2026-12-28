@@ -285,6 +285,10 @@ def create_app(cfg_path: str | None = None, demo: bool = False, portfolio_path: 
             "goals": (c["pf"] or {}).get("goals") or {},
             "options_underlyings": st.cfg.options_underlyings,
             "era": era_payload(c),
+            "fundamentals": {"live": st.fund is not None,
+                             "user_agent_set": "@" in str(st.cfg.settings.get("sec_user_agent") or ""),
+                             "last_run": (st.fund.data.get("last_run") if st.fund else None),
+                             "errors": (st.fund.data.get("errors", [])[:3] if st.fund else [])},
         }))
 
     @app.get("/api/update/check")
